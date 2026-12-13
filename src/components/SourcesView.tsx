@@ -3,7 +3,11 @@ import { Play, Plus, Trash2 } from 'lucide-react';
 import { apiGet, apiSend } from '../api';
 import type { SchedulerStatus, SourceRecord } from '../types';
 
-export const SourcesView: React.FC = () => {
+interface SourcesViewProps {
+  batchVersion?: number;
+}
+
+export const SourcesView: React.FC<SourcesViewProps> = ({ batchVersion = 1 }) => {
   const [sources, setSources] = useState<SourceRecord[]>([]);
   const [runs, setRuns] = useState<any[]>([]);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
@@ -21,7 +25,7 @@ export const SourcesView: React.FC = () => {
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [batchVersion]);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -6,6 +6,7 @@ import base64
 import json
 import mimetypes
 import os
+import queue
 import secrets
 import sqlite3
 import threading
@@ -192,6 +193,10 @@ class JobHunterHandler(BaseHTTPRequestHandler):
 
         if path == "/api/ping":
             self._send_json(HTTPStatus.OK, {"ok": True, "app": "JobHunter", "csrf_token": CSRF_TOKEN})
+            return
+
+        if path == "/api/stream":
+            self._handle_sse()
             return
 
         if not path.startswith("/api/"):
@@ -620,6 +625,7 @@ class JobHunterHandler(BaseHTTPRequestHandler):
                     now = utc_now_iso()
                     conn.execute("UPDATE roles SET aliases_json = ?, updated_at = ? WHERE id = ?", (json.dumps(merged), now, merge_target_id))
                     reclassified = reclassify_all_vacancies(conn)
+                    SCHEDULER.notify_external_batch(source_name=f"Role merged: {name}")
                     self._send_json(HTTPStatus.OK, {"merged_into": merge_target_id, "reclassified": reclassified, "roles": _serialize_roles(conn)})
                     return
 
@@ -644,6 +650,7 @@ class JobHunterHandler(BaseHTTPRequestHandler):
                     (rid, json.dumps({"id": rid, "name": name, "category": category, "aliases": aliases, "required_cues": req_cues}), now),
                 )
                 reclassified = reclassify_all_vacancies(conn)
+                SCHEDULER.notify_external_batch(source_name=f"Role added: {name}")
                 if body.get("save_and_search", True):
                     SCHEDULER.trigger_refresh(trigger_type="role_added")
                 self._send_json(HTTPStatus.CREATED, {"role_id": rid, "reclassified": reclassified, "roles": _serialize_roles(conn)})
@@ -677,6 +684,7 @@ class JobHunterHandler(BaseHTTPRequestHandler):
                     (rid, json.dumps({"name": name, "state": state, "aliases": aliases}), now),
                 )
                 reclassified = reclassify_all_vacancies(conn)
+                SCHEDULER.notify_external_batch(source_name=f"Role updated: {name}")
                 self._send_json(HTTPStatus.OK, {"reclassified": reclassified, "roles": _serialize_roles(conn)})
                 return
 
@@ -760,8 +768,17 @@ class JobHunterHandler(BaseHTTPRequestHandler):
                 res = collect_from_source(dict(src), timeout=10.0)
                 preview_items = res.get("items", [])[:5]
                 if body.get("ingest") and res["status"] in ("ok",):
-                    counts = ingest_raw_items(conn, res.get("items") or [])
+                    raw_items = res.get("items") or []
+                    counts = ingest_raw_items(conn, raw_items)
                     res["ingested"] = counts
+                    SCHEDULER.notify_external_batch(
+                        source_name=src["name"],
+                        added=counts["added"],
+                        changed=counts["changed"],
+                        added_ids=counts.get("added_ids"),
+                        changed_ids=counts.get("changed_ids"),
+                        preview_items=raw_items[:4],
+                    )
                 self._send_json(HTTPStatus.OK, {"status": res["status"], "http_status": res.get("http_status"), "count": len(res.get("items") or []), "error": res.get("error"), "parser_warning": res.get("parser_warning"), "preview": [{"title": i.get("title"), "employer": i.get("employer"), "location": i.get("location")} for i in preview_items]})
                 return
 
@@ -1014,7 +1031,44 @@ class JobHunterHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Endpoint not found"})
 
 
+    def _handle_sse(self) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        sub_q = SCHEDULER.subscribe()
+        try:
+            init_payload = json.dumps({"scheduler": SCHEDULER.get_status()}, ensure_ascii=False)
+            self.wfile.write(f"event: status\ndata: {init_payload}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+            while not SCHEDULER._stop_event.is_set():
+                try:
+                    msg = sub_q.get(timeout=12.0)
+                    ev = str(msg.get("event") or "status")
+                    data = json.dumps(msg.get("data") or {}, ensure_ascii=False)
+                    self.wfile.write(f"event: {ev}\ndata: {data}\n\n".encode("utf-8"))
+                    self.wfile.flush()
+                    if ev == "shutdown":
+                        break
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            SCHEDULER.unsubscribe(sub_q)
+
+
+class _LoopbackHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def create_server(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT) -> ThreadingHTTPServer:
     init_db()
     # Bind strictly to loopback 127.0.0.1
-    return ThreadingHTTPServer((host, port), JobHunterHandler)
+    return _LoopbackHTTPServer((host, port), JobHunterHandler)

@@ -66,6 +66,11 @@ async function bootstrap(): Promise<void> {
   // Proxy /api/* directly to the local Python 127.0.0.1 server
   app.use('/api', (req, res) => {
     const targetPath = `/api${req.url}`;
+    const isStream = req.url.startsWith('/stream');
+    if (isStream) {
+      req.setTimeout(0);
+      res.setTimeout(0);
+    }
     const headers: Record<string, string | string[] | undefined> = {
       ...req.headers,
       host: `127.0.0.1:${PYTHON_PORT}`,
@@ -84,12 +89,23 @@ async function bootstrap(): Promise<void> {
         for (const [k, v] of Object.entries(proxyRes.headers)) {
           if (v !== undefined) res.setHeader(k, v);
         }
+        if (isStream) {
+          res.flushHeaders();
+        }
         proxyRes.pipe(res);
       },
     );
+    if (isStream) {
+      proxyReq.setTimeout(0);
+    }
     proxyReq.on('error', (err) => {
       if (!res.headersSent) {
         res.status(502).json({ error: `Local Python service unavailable: ${err.message}` });
+      }
+    });
+    res.on('close', () => {
+      if (!proxyReq.destroyed) {
+        proxyReq.destroy();
       }
     });
     req.pipe(proxyReq);

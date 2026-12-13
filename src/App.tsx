@@ -120,12 +120,19 @@ export default function App() {
     batch_version: 1,
   });
   const [pendingBatchNotice, setPendingBatchNotice] = useState(false);
+  const [newlyArrivedIds, setNewlyArrivedIds] = useState<Record<string, number>>({});
   const lastBatchRef = useRef<number>(1);
+  const filtersRef = useRef<SearchFilters>(DEFAULT_FILTERS);
+  const fetchReqIdRef = useRef<number>(0);
 
   const [roleModalMode, setRoleModalMode] = useState<'add' | 'manage' | null>(null);
   const [selectedVacancyId, setSelectedVacancyId] = useState<string | null>(null);
   const [promptModalState, setPromptModalState] = useState<{ vid: string; mode: 'prompt' | 'keywords' } | null>(null);
   const [tailorVacancyId, setTailorVacancyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    filtersRef.current = filters;
+  }, [filters]);
 
   // Sync System theme live when Windows appearance changes
   useEffect(() => {
@@ -170,8 +177,9 @@ export default function App() {
     });
   }, []);
 
-  const fetchJobs = useCallback(async (f: SearchFilters) => {
-    setLoadingJobs(true);
+  const fetchJobs = useCallback(async (f: SearchFilters, silent = false) => {
+    const reqId = ++fetchReqIdRef.current;
+    if (!silent) setLoadingJobs(true);
     try {
       const qs = new URLSearchParams();
       if (f.q) qs.set('q', f.q);
@@ -207,15 +215,16 @@ export default function App() {
       qs.set('sort_dir', f.sort_dir);
 
       const res = await apiGet<any>(`/api/jobs?${qs.toString()}`);
+      if (reqId !== fetchReqIdRef.current) return;
       setResults(res.items || []);
       setTotalPostings(res.total_postings || 0);
       setConfirmedOpenings(res.confirmed_openings || 0);
       setUnknownOpenings(res.unknown_openings_postings || 0);
       setGroups(res.groups || { by_role: [], by_company: [], by_location: [] });
       if (res.scheduler) setScheduler(res.scheduler);
-      setPendingBatchNotice(false);
+      if (!silent) setPendingBatchNotice(false);
     } finally {
-      setLoadingJobs(false);
+      if (!silent && reqId === fetchReqIdRef.current) setLoadingJobs(false);
     }
   }, []);
 
@@ -223,33 +232,98 @@ export default function App() {
     if (!bootstrapped) return;
     const timer = setTimeout(() => {
       void fetchJobs(filters);
-    }, 120);
+    }, 60);
     return () => clearTimeout(timer);
   }, [bootstrapped, filters, fetchJobs]);
 
-  // Poll scheduler status & handle live batch updates cleanly without disrupting reading
+  // Expire temporary "New" highlights cleanly after 15 seconds
+  useEffect(() => {
+    const id = setInterval(() => {
+      const cutoff = Date.now() - 15000;
+      setNewlyArrivedIds((prev) => {
+        const keys = Object.keys(prev);
+        if (keys.length === 0) return prev;
+        let changed = false;
+        const next: Record<string, number> = {};
+        for (const k of keys) {
+          if (prev[k] > cutoff) next[k] = prev[k];
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
+    }, 3000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Real-time SSE stream so newly found jobs reflect immediately across the dashboard
   useEffect(() => {
     if (!bootstrapped) return;
-    const intervalMs = scheduler.active ? 2000 : 12000;
-    const id = setInterval(async () => {
+    let syncTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleImmediateSync = () => {
+      if (syncTimer) return;
+      syncTimer = setTimeout(() => {
+        syncTimer = null;
+        void fetchJobs(filtersRef.current, true);
+        if (window.scrollY > 240) {
+          setPendingBatchNotice(true);
+        }
+      }, 100);
+    };
+
+    const handleLivePayload = (rawData: string) => {
+      try {
+        const payload = JSON.parse(rawData);
+        const st: SchedulerStatus | undefined = payload.scheduler;
+        if (st) {
+          setScheduler(st);
+          if (st.batch_version > lastBatchRef.current) {
+            lastBatchRef.current = st.batch_version;
+            const ids: string[] = Array.isArray(payload.new_vacancy_ids) ? payload.new_vacancy_ids : [];
+            if (ids.length > 0) {
+              const now = Date.now();
+              setNewlyArrivedIds((prev) => {
+                const next = { ...prev };
+                for (const id of ids) next[id] = now;
+                return next;
+              });
+            }
+            scheduleImmediateSync();
+          }
+        }
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    };
+
+    let es: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      es = new EventSource('/api/stream');
+      es.addEventListener('status', (ev) => handleLivePayload((ev as MessageEvent).data));
+      es.addEventListener('batch', (ev) => handleLivePayload((ev as MessageEvent).data));
+      es.addEventListener('completed', (ev) => handleLivePayload((ev as MessageEvent).data));
+    }
+
+    // Fallback check only if EventSource isn't active/open
+    const fallbackId = setInterval(async () => {
+      if (es && es.readyState === EventSource.OPEN) return;
       try {
         const st = await apiGet<SchedulerStatus>('/api/refresh/status');
         setScheduler(st);
         if (st.batch_version > lastBatchRef.current) {
           lastBatchRef.current = st.batch_version;
-          const userReading = window.scrollY > 180 || selectedVacancyId !== null;
-          if (userReading) {
-            setPendingBatchNotice(true);
-          } else {
-            void fetchJobs(filters);
-          }
+          scheduleImmediateSync();
         }
       } catch {
         // Offline / server busy
       }
-    }, intervalMs);
-    return () => clearInterval(id);
-  }, [bootstrapped, scheduler.active, selectedVacancyId, filters, fetchJobs]);
+    }, 5000);
+
+    return () => {
+      if (syncTimer) clearTimeout(syncTimer);
+      if (es) es.close();
+      clearInterval(fallbackId);
+    };
+  }, [bootstrapped, fetchJobs]);
 
   const handleRefreshNow = async () => {
     const res = await apiSend<{ scheduler: SchedulerStatus }>('POST', '/api/refresh', {
@@ -336,11 +410,16 @@ export default function App() {
             loading={loadingJobs}
             scheduler={scheduler}
             pendingBatchNotice={pendingBatchNotice}
-            onApplyBatchUpdates={() => void fetchJobs(filters)}
+            newlyArrivedIds={newlyArrivedIds}
+            onApplyBatchUpdates={() => {
+              setPendingBatchNotice(false);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+              void fetchJobs(filters, true);
+            }}
             onOpenAddRole={(m) => setRoleModalMode(m)}
             onSelectVacancy={(vid) => setSelectedVacancyId(vid)}
             onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
-            onShortlisted={() => void fetchJobs(filters)}
+            onShortlisted={() => void fetchJobs(filters, true)}
             onSearchAllEnabled={() => {
               const allIds = roles.filter((r) => r.state === 'enabled').map((r) => r.id);
               setFilters((prev) => ({ ...prev, role_ids: allIds }));
@@ -375,6 +454,7 @@ export default function App() {
 
         {activeTab === 'shortlist' && (
           <ShortlistView
+            batchVersion={scheduler.batch_version}
             onSelectVacancy={(vid) => setSelectedVacancyId(vid)}
             onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
             onOpenTailor={(vid) => {
@@ -394,12 +474,12 @@ export default function App() {
             vacancies={results}
             initialVacancyId={tailorVacancyId}
             onProfileUpdated={(_prof: CandidateProfile) => {
-              void fetchJobs(filters);
+              void fetchJobs(filters, true);
             }}
           />
         )}
 
-        {activeTab === 'sources' && <SourcesView />}
+        {activeTab === 'sources' && <SourcesView batchVersion={scheduler.batch_version} />}
 
         {activeTab === 'settings' && (
           <SettingsView theme={theme} onChangeTheme={handleThemeChange} />

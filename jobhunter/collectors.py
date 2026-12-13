@@ -13,7 +13,7 @@ import urllib.parse
 import urllib.request
 import urllib.robotparser
 import xml.etree.ElementTree as ET
-from typing import Any
+from typing import Any, Callable
 
 from jobhunter.extractor import strip_html_to_text, validate_public_http_url
 
@@ -154,14 +154,34 @@ def _matches_any_role_keyword(text: str, keywords: list[str]) -> bool:
     return any(k.lower() in low for k in keywords)
 
 
+def _emit_chunked(
+    items: list[dict[str, Any]],
+    label: str | None,
+    on_batch: Callable[[list[dict[str, Any]], str | None], None] | None,
+    cancel_event: threading.Event | None = None,
+    chunk_size: int = 20,
+) -> None:
+    if not on_batch or not items:
+        return
+    for idx in range(0, len(items), chunk_size):
+        if cancel_event and cancel_event.is_set():
+            break
+        batch = items[idx : idx + chunk_size]
+        if batch:
+            on_batch(batch, label)
+
+
 def collect_from_source(
     source: dict[str, Any],
     role_keywords: list[str] | None = None,
     timeout: float = 12.0,
+    on_batch: Callable[[list[dict[str, Any]], str | None], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """
     Execute a public collection for a configured source.
-    Returns {status: 'ok'|'zero'|'blocked'|'error'|'parser_warning', http_status, items: [...], error, parser_warning, robots_status}.
+    Streams parsed items via `on_batch(batch_items, sub_label)` as boards/pages complete.
+    Returns {status: 'ok'|'zero'|'blocked'|'error'|'parser_warning', http_status, items: [...], error, parser_warning, robots_status, streamed: bool}.
     """
     adapter = source.get("adapter_type", "custom_html")
     base_url = source.get("base_url", "")
@@ -174,6 +194,7 @@ def collect_from_source(
 
     items: list[dict[str, Any]] = []
     warnings: list[str] = []
+    streamed = False
     kw_seeds = [
         "network", "firewall", "azure", "cloud", "kubernetes", "terraform", "ansible",
         "netdevops", "ai", "genai", "llm", "mlops", "security", "infrastructure", "platform",
@@ -186,8 +207,10 @@ def collect_from_source(
             status, _, body = fetch_url(base_url, timeout=timeout, respect_robots=False)
             data = json.loads(body)
             if not isinstance(data, list):
-                return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected RemoteOK payload shape", "robots_status": "allowed"}
+                return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected RemoteOK payload shape", "robots_status": "allowed", "streamed": False}
             for row in data:
+                if cancel_event and cancel_event.is_set():
+                    break
                 if not isinstance(row, dict) or not row.get("position"):
                     continue
                 title = str(row.get("position", ""))
@@ -210,15 +233,20 @@ def collect_from_source(
                     "posted_at": str(row.get("date") or ""),
                     "raw_html": desc_html,
                 })
-            return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed"}
+            if on_batch and items:
+                _emit_chunked(items, source.get("name"), on_batch, cancel_event=cancel_event)
+                streamed = True
+            return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "remotive":
             status, _, body = fetch_url(base_url, timeout=timeout, respect_robots=False)
             data = json.loads(body)
             jobs = data.get("jobs") if isinstance(data, dict) else None
             if not isinstance(jobs, list):
-                return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected Remotive payload", "robots_status": "allowed"}
+                return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected Remotive payload", "robots_status": "allowed", "streamed": False}
             for row in jobs[:180]:
+                if cancel_event and cancel_event.is_set():
+                    break
                 title = str(row.get("title") or "")
                 cat = str(row.get("category") or "")
                 tags = " ".join(str(t) for t in (row.get("tags") or []))
@@ -239,15 +267,20 @@ def collect_from_source(
                     "posted_at": str(row.get("publication_date") or ""),
                     "raw_html": str(row.get("description") or ""),
                 })
-            return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed"}
+            if on_batch and items:
+                _emit_chunked(items, source.get("name"), on_batch, cancel_event=cancel_event)
+                streamed = True
+            return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "arbeitnow":
             status, _, body = fetch_url(base_url, timeout=timeout, respect_robots=False)
             data = json.loads(body)
             jobs = data.get("data") if isinstance(data, dict) else None
             if not isinstance(jobs, list):
-                return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected Arbeitnow payload", "robots_status": "allowed"}
+                return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected Arbeitnow payload", "robots_status": "allowed", "streamed": False}
             for row in jobs[:120]:
+                if cancel_event and cancel_event.is_set():
+                    break
                 title = str(row.get("title") or "")
                 tags = " ".join(str(t) for t in (row.get("tags") or []))
                 if not _matches_any_role_keyword(f"{title} {tags}", kw_seeds):
@@ -266,12 +299,17 @@ def collect_from_source(
                     "posted_at": str(row.get("created_at") or ""),
                     "raw_html": str(row.get("description") or ""),
                 })
-            return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed"}
+            if on_batch and items:
+                _emit_chunked(items, source.get("name"), on_batch, cancel_event=cancel_event)
+                streamed = True
+            return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "weworkremotely":
             status, _, body = fetch_url(base_url, timeout=timeout, respect_robots=True)
             root = ET.fromstring(body)
             for item in root.findall("./channel/item")[:100]:
+                if cancel_event and cancel_event.is_set():
+                    break
                 title_full = (item.findtext("title") or "").strip()
                 link = (item.findtext("link") or "").strip()
                 desc = (item.findtext("description") or "").strip()
@@ -296,19 +334,26 @@ def collect_from_source(
                     "posted_at": pub,
                     "raw_html": desc,
                 })
-            return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed"}
+            if on_batch and items:
+                _emit_chunked(items, source.get("name"), on_batch, cancel_event=cancel_event)
+                streamed = True
+            return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "greenhouse_multi":
             boards = config.get("boards") or []
             any_ok = False
             last_status = 200
+            streamed = bool(on_batch)
             for slug in boards:
+                if cancel_event and cancel_event.is_set():
+                    break
                 url = f"{base_url.rstrip('/')}/{slug}/jobs?content=true"
                 try:
                     st, _, body = fetch_url(url, timeout=timeout, respect_robots=False)
                     last_status = st
                     any_ok = True
                     data = json.loads(body)
+                    board_items: list[dict[str, Any]] = []
                     for job in data.get("jobs", []):
                         title = str(job.get("title") or "")
                         loc = str((job.get("location") or {}).get("name") or "")
@@ -316,7 +361,7 @@ def collect_from_source(
                             continue
                         if not _matches_any_role_keyword(title, kw_seeds):
                             continue
-                        items.append({
+                        board_items.append({
                             "source_id": source["id"],
                             "source_url": str(job.get("absolute_url") or ""),
                             "apply_url": str(job.get("absolute_url") or ""),
@@ -328,17 +373,24 @@ def collect_from_source(
                             "posted_at": str(job.get("updated_at") or ""),
                             "raw_html": str(job.get("content") or ""),
                         })
+                    if board_items:
+                        items.extend(board_items)
+                        if on_batch:
+                            on_batch(board_items, f"{source.get('name')} · {slug.replace('-', ' ').title()}")
                 except Exception as exc:
                     warnings.append(f"{slug}: {exc}")
             if not any_ok and warnings:
-                return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed"}
-            return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed"}
+                return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed", "streamed": streamed}
+            return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "lever_multi":
             boards = config.get("boards") or []
             any_ok = False
             last_status = 200
+            streamed = bool(on_batch)
             for slug in boards:
+                if cancel_event and cancel_event.is_set():
+                    break
                 url = f"{base_url.rstrip('/')}/{slug}?mode=json"
                 try:
                     st, _, body = fetch_url(url, timeout=timeout, respect_robots=False)
@@ -347,6 +399,7 @@ def collect_from_source(
                     postings = json.loads(body)
                     if not isinstance(postings, list):
                         continue
+                    board_items: list[dict[str, Any]] = []
                     for job in postings:
                         title = str(job.get("text") or "")
                         cats = job.get("categories") or {}
@@ -355,7 +408,7 @@ def collect_from_source(
                             continue
                         if not _matches_any_role_keyword(title, kw_seeds):
                             continue
-                        items.append({
+                        board_items.append({
                             "source_id": source["id"],
                             "source_url": str(job.get("hostedUrl") or ""),
                             "apply_url": str(job.get("applyUrl") or job.get("hostedUrl") or ""),
@@ -370,23 +423,31 @@ def collect_from_source(
                             "posted_at": str(job.get("createdAt") or ""),
                             "raw_html": str(job.get("description") or "") + "\n" + "\n".join(str(l.get("content") or "") for l in (job.get("lists") or [])),
                         })
+                    if board_items:
+                        items.extend(board_items)
+                        if on_batch:
+                            on_batch(board_items, f"{source.get('name')} · {slug.replace('-', ' ').title()}")
                 except Exception as exc:
                     warnings.append(f"{slug}: {exc}")
             if not any_ok and warnings:
-                return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed"}
-            return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed"}
+                return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed", "streamed": streamed}
+            return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "ashby_multi":
             boards = config.get("boards") or []
             any_ok = False
             last_status = 200
+            streamed = bool(on_batch)
             for slug in boards:
+                if cancel_event and cancel_event.is_set():
+                    break
                 url = f"{base_url.rstrip('/')}/{slug}"
                 try:
                     st, _, body = fetch_url(url, timeout=timeout, respect_robots=False)
                     last_status = st
                     any_ok = True
                     data = json.loads(body)
+                    board_items: list[dict[str, Any]] = []
                     for job in data.get("jobs", []):
                         title = str(job.get("title") or "")
                         loc = str(job.get("location") or "")
@@ -394,7 +455,7 @@ def collect_from_source(
                             continue
                         if not _matches_any_role_keyword(title, kw_seeds):
                             continue
-                        items.append({
+                        board_items.append({
                             "source_id": source["id"],
                             "source_url": str(job.get("jobUrl") or ""),
                             "apply_url": str(job.get("applyUrl") or job.get("jobUrl") or ""),
@@ -409,11 +470,15 @@ def collect_from_source(
                             "posted_at": str(job.get("publishedAt") or ""),
                             "raw_html": str(job.get("descriptionHtml") or job.get("descriptionPlain") or ""),
                         })
+                    if board_items:
+                        items.extend(board_items)
+                        if on_batch:
+                            on_batch(board_items, f"{source.get('name')} · {slug.replace('-', ' ').title()}")
                 except Exception as exc:
                     warnings.append(f"{slug}: {exc}")
             if not any_ok and warnings:
-                return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed"}
-            return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed"}
+                return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed", "streamed": streamed}
+            return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed", "streamed": streamed}
 
         # Generic custom public HTML career page + JSON-LD + relative link discovery
         status, final_url, body = fetch_url(base_url, timeout=timeout, respect_robots=True)
@@ -430,7 +495,10 @@ def collect_from_source(
                     "posted_at": str(ld.get("datePosted") or ""),
                     "raw_html": str(ld.get("description") or body),
                 })
-            return {"status": "ok", "http_status": status, "items": items, "robots_status": "allowed"}
+            if on_batch and items:
+                _emit_chunked(items, source.get("name"), on_batch, cancel_event=cancel_event)
+                streamed = True
+            return {"status": "ok", "http_status": status, "items": items, "robots_status": "allowed", "streamed": streamed}
 
         # Discover job detail links from listing page (limit to 8 per page)
         detail_urls: list[str] = []
@@ -444,15 +512,19 @@ def collect_from_source(
                 seen_urls.add(abs_url)
                 detail_urls.append(abs_url)
         if not detail_urls and not text:
-            return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "No JobPosting JSON-LD or recognizable job links found.", "robots_status": "allowed"}
+            return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "No JobPosting JSON-LD or recognizable job links found.", "robots_status": "allowed", "streamed": False}
 
+        streamed = bool(on_batch)
         for durl in detail_urls[:8]:
+            if cancel_event and cancel_event.is_set():
+                break
             try:
                 dst, dfinal, dbody = fetch_url(durl, timeout=timeout, respect_robots=True)
                 dtext, d_lds, _ = strip_html_to_text(dbody)
+                parsed_item: dict[str, Any] | None = None
                 if d_lds:
                     ld = d_lds[0]
-                    items.append({
+                    parsed_item = {
                         "source_id": source["id"],
                         "source_url": dfinal,
                         "apply_url": str(ld.get("url") or dfinal),
@@ -460,17 +532,21 @@ def collect_from_source(
                         "employer": str((ld.get("hiringOrganization") or {}).get("name") or source.get("name")),
                         "posted_at": str(ld.get("datePosted") or ""),
                         "raw_html": str(ld.get("description") or dbody),
-                    })
+                    }
                 elif len(dtext.split()) >= 25:
                     first_line = next((ln for ln in dtext.splitlines() if 4 <= len(ln) <= 95), "Job Opening")
-                    items.append({
+                    parsed_item = {
                         "source_id": source["id"],
                         "source_url": dfinal,
                         "apply_url": dfinal,
                         "title": first_line,
                         "employer": source.get("name") or "Not published",
                         "raw_html": dbody,
-                    })
+                    }
+                if parsed_item:
+                    items.append(parsed_item)
+                    if on_batch:
+                        on_batch([parsed_item], source.get("name"))
             except Exception:
                 continue
 
@@ -479,8 +555,9 @@ def collect_from_source(
             "http_status": status,
             "items": items,
             "robots_status": "allowed",
+            "streamed": streamed,
         }
     except PermissionError as exc:
-        return {"status": "blocked", "http_status": 403, "items": [], "error": str(exc), "robots_status": "blocked"}
+        return {"status": "blocked", "http_status": 403, "items": [], "error": str(exc), "robots_status": "blocked", "streamed": streamed}
     except Exception as exc:
-        return {"status": "error", "http_status": 0, "items": [], "error": str(exc), "robots_status": "error"}
+        return {"status": "error", "http_status": 0, "items": [], "error": str(exc), "robots_status": "error", "streamed": streamed}

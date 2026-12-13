@@ -324,6 +324,62 @@ class JobHunterAcceptanceTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_06_streaming_collection_and_sse_live_updates(self) -> None:
+        from jobhunter.collectors import _emit_chunked
+        from jobhunter.scheduler import SCHEDULER
+
+        received_batches: list[tuple[int, str | None]] = []
+        sample_items = [{"title": f"Cloud Role {i}", "employer": "Acme"} for i in range(5)]
+        _emit_chunked(
+            sample_items,
+            "Acme Feed",
+            lambda batch, lbl: received_batches.append((len(batch), lbl)),
+            chunk_size=2,
+        )
+        self.assertEqual(received_batches, [(2, "Acme Feed"), (2, "Acme Feed"), (1, "Acme Feed")])
+
+        srv = create_server("127.0.0.1", 0)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/stream", method="GET")
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+
+                # Read initial status event
+                lines: list[str] = []
+                while True:
+                    line = resp.readline().decode("utf-8")
+                    lines.append(line)
+                    if line == "\n":
+                        break
+                init_block = "".join(lines)
+                self.assertIn("event: status", init_block)
+
+                # Trigger live batch notification and assert immediate SSE batch delivery
+                SCHEDULER.notify_external_batch(
+                    source_name="Live Test Source",
+                    added=1,
+                    changed=0,
+                    added_ids=["vac-live-123"],
+                    preview_items=[{"title": "AI Platform Engineer", "employer": "LiveCorp"}],
+                )
+                batch_lines: list[str] = []
+                while True:
+                    line = resp.readline().decode("utf-8")
+                    batch_lines.append(line)
+                    if line == "\n" or not line:
+                        break
+                batch_block = "".join(batch_lines)
+                self.assertIn("event: batch", batch_block)
+                self.assertIn("vac-live-123", batch_block)
+                self.assertIn("AI Platform Engineer", batch_block)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

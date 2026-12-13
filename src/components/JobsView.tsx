@@ -41,6 +41,7 @@ interface JobsViewProps {
   loading: boolean;
   scheduler: SchedulerStatus;
   pendingBatchNotice: boolean;
+  newlyArrivedIds?: Record<string, number>;
   onApplyBatchUpdates: () => void;
   onOpenAddRole: (mode: 'add' | 'manage') => void;
   onSelectVacancy: (vid: string) => void;
@@ -75,6 +76,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   loading,
   scheduler,
   pendingBatchNotice,
+  newlyArrivedIds = {},
   onApplyBatchUpdates,
   onOpenAddRole,
   onSelectVacancy,
@@ -225,13 +227,23 @@ export const JobsView: React.FC<JobsViewProps> = ({
       {/* Live Refresh / Stale / New Batch Notice */}
       {(scheduler.active || scheduler.stale || pendingBatchNotice) && (
         <div className="px-4 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
             {scheduler.active && (
-              <span className="text-blue-600 dark:text-blue-400 font-medium">
-                Checking sources ({scheduler.completed_sources}/{scheduler.total_sources || '?'})
-                {scheduler.current_source ? ` · ${scheduler.current_source}` : ''}
-                {` · ${scheduler.added} new, ${scheduler.changed} updated`}
-              </span>
+              <>
+                <span className="inline-flex items-center gap-2 text-blue-600 dark:text-blue-400 font-medium">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                  <span>
+                    Scanning sources ({scheduler.completed_sources}/{scheduler.total_sources || '?'})
+                    {scheduler.current_source ? ` · ${scheduler.current_source}` : ''}
+                    {` · +${scheduler.added} new, ~${scheduler.changed} updated`}
+                  </span>
+                </span>
+                {scheduler.recent_discoveries && scheduler.recent_discoveries.length > 0 && (
+                  <span className="text-slate-500 dark:text-slate-400 truncate max-w-md font-mono text-[11px]">
+                    Latest: {scheduler.recent_discoveries[0].title} ({scheduler.recent_discoveries[0].employer})
+                  </span>
+                )}
+              </>
             )}
             {scheduler.stale && !scheduler.active && (
               <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-medium">
@@ -244,9 +256,9 @@ export const JobsView: React.FC<JobsViewProps> = ({
             <button
               type="button"
               onClick={onApplyBatchUpdates}
-              className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium"
+              className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium shrink-0"
             >
-              New matches committed · Refresh table
+              Dashboard updated · Jump to top
             </button>
           )}
         </div>
@@ -863,14 +875,24 @@ export const JobsView: React.FC<JobsViewProps> = ({
                 results.map((job) => {
                   const directUrl = job.apply_url && job.apply_url !== job.original_listing_url ? job.apply_url : null;
                   const targetUrl = directUrl || (job.original_listing_url !== 'Not published' ? job.original_listing_url : null);
+                  const isFresh = Boolean(newlyArrivedIds[job.id]);
                   return (
                     <tr
                       key={job.id}
                       onClick={() => onSelectVacancy(job.id)}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors"
+                      className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors ${
+                        isFresh ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-l-2 border-l-emerald-500' : ''
+                      }`}
                     >
                       <td className="py-2.5 px-3 max-w-[300px]">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">{job.title}</div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{job.title}</span>
+                          {isFresh && (
+                            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                              New
+                            </span>
+                          )}
+                        </div>
                         <div className="text-slate-500 dark:text-slate-400 truncate mt-0.5">
                           <span>{job.employer}</span>
                           {job.matched_roles.length > 0 && (

@@ -44,6 +44,12 @@ export interface SchedulerStatus {
   stale: boolean;
   paused: boolean;
   batch_version: number;
+  recent_discoveries?: Array<{
+    id?: string | null;
+    title: string;
+    employer: string;
+    source?: string;
+  }>;
 }
 
 export interface ScoreBreakdownItem {

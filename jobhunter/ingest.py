@@ -106,6 +106,8 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
     added = 0
     changed = 0
     duplicate = 0
+    added_ids: list[str] = []
+    changed_ids: list[str] = []
 
     for raw in raw_items:
         payload = extract_vacancy_payload(raw, alias_dict=alias_dict)
@@ -185,6 +187,7 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
                 (vid, payload["status"], now),
             )
             added += 1
+            added_ids.append(vid)
         else:
             vid = existing["id"]
             duplicate += 1
@@ -211,6 +214,7 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
 
             if desc_changed:
                 changed += 1
+                changed_ids.append(vid)
 
             conn.execute(
                 """
@@ -290,4 +294,10 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
                     (vid, contact.get("name"), contact.get("designation"), contact.get("email"), contact.get("phone"), contact.get("contact_url"), contact["source_url"]),
                 )
 
-    return {"added": added, "changed": changed, "duplicate": duplicate}
+    return {
+        "added": added,
+        "changed": changed,
+        "duplicate": duplicate,
+        "added_ids": added_ids,
+        "changed_ids": changed_ids,
+    }

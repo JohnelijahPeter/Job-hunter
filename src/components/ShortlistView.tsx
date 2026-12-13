@@ -3,6 +3,7 @@ import { Copy, Download, ExternalLink, FileEdit, Trash2 } from 'lucide-react';
 import { apiDownloadBlob, apiGet, apiSend } from '../api';
 
 interface ShortlistViewProps {
+  batchVersion?: number;
   onSelectVacancy: (vid: string) => void;
   onOpenPrompt: (vid: string, mode: 'prompt' | 'keywords') => void;
   onOpenTailor: (vid: string) => void;
@@ -11,6 +12,7 @@ interface ShortlistViewProps {
 const STAGES = ['shortlisted', 'applied', 'interviewing', 'offer', 'rejected', 'withdrawn'];
 
 export const ShortlistView: React.FC<ShortlistViewProps> = ({
+  batchVersion = 1,
   onSelectVacancy,
   onOpenPrompt,
   onOpenTailor,
@@ -20,19 +22,19 @@ export const ShortlistView: React.FC<ShortlistViewProps> = ({
   const [sortBy, setSortBy] = useState<'score' | 'updated'>('score');
   const [loading, setLoading] = useState(true);
 
-  const load = async () => {
-    setLoading(true);
+  const load = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await apiGet<{ items: any[] }>('/api/shortlist');
       setItems(res.items);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    void load();
-  }, []);
+    void load(items.length > 0);
+  }, [batchVersion]);
 
   const updateItem = async (vid: string, patch: Record<string, unknown>) => {
     await apiSend('PATCH', `/api/shortlist/${vid}`, patch);
