@@ -1,0 +1,445 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiGet, apiSend, setCsrfToken } from './api';
+import { AddRoleModal } from './components/AddRoleModal';
+import { ApplicationsView } from './components/ApplicationsView';
+import { InsightsView } from './components/InsightsView';
+import { JobDrawer } from './components/JobDrawer';
+import { JobsView } from './components/JobsView';
+import { PromptModal } from './components/PromptModal';
+import { ResumeProfileView } from './components/ResumeProfileView';
+import { SettingsView } from './components/SettingsView';
+import { ShortlistView } from './components/ShortlistView';
+import { SourcesView } from './components/SourcesView';
+import { TopBar } from './components/TopBar';
+import type {
+  CandidateProfile,
+  NavTab,
+  RoleItem,
+  SavedView,
+  SchedulerStatus,
+  SearchFilters,
+  ThemeMode,
+  VacancyListItem,
+} from './types';
+
+const DEFAULT_FILTERS: SearchFilters = {
+  q: '',
+  role_ids: [],
+  location: 'India',
+  eligibility: [],
+  india_eligible_only: true,
+  browse_all_remote: false,
+  strict_filters: false,
+  work_mode: 'all',
+  seniority: 'all',
+  employment_type: 'all',
+  date_preset: '',
+  date_from: '',
+  date_to: '',
+  experience_min: '',
+  experience_max: '',
+  salary_min_inr: '',
+  openings_min: '',
+  openings_max: '',
+  exact_openings_only: false,
+  unknown_openings_only: false,
+  active_only: true,
+  unapplied_only: false,
+  direct_apply_only: false,
+  contact_available: false,
+  application_status: 'all',
+  source_id: '',
+  match_min: '',
+  required_keyword: '',
+  preferred_keyword: '',
+  sort_by: 'posted_at',
+  sort_dir: 'desc',
+};
+
+function applyDocumentTheme(mode: ThemeMode): void {
+  try {
+    localStorage.setItem('jobhunter_theme', mode);
+  } catch {
+    // Ignore storage errors
+  }
+  const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+  const root = document.documentElement;
+  if (isDark) {
+    root.classList.add('dark');
+  } else {
+    root.classList.remove('dark');
+  }
+  root.dataset.themePreference = mode;
+}
+
+export default function App() {
+  const [bootstrapped, setBootstrapped] = useState(false);
+  const [activeTab, setActiveTab] = useState<NavTab>('jobs');
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      const saved = localStorage.getItem('jobhunter_theme');
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    } catch {
+      // Ignore
+    }
+    return 'dark';
+  });
+
+  const [roles, setRoles] = useState<RoleItem[]>([]);
+  const [categories, setCategories] = useState<string[]>([
+    'Network and Security',
+    'Cloud',
+    'Network Automation',
+    'AI',
+  ]);
+  const [savedViews, setSavedViews] = useState<SavedView[]>([]);
+  const [filters, setFilters] = useState<SearchFilters>(DEFAULT_FILTERS);
+  const [results, setResults] = useState<VacancyListItem[]>([]);
+  const [totalPostings, setTotalPostings] = useState(0);
+  const [confirmedOpenings, setConfirmedOpenings] = useState(0);
+  const [unknownOpenings, setUnknownOpenings] = useState(0);
+  const [groups, setGroups] = useState<{
+    by_role: Array<{ name: string; postings: number; confirmed_openings: number; unknown_openings: number }>;
+    by_company: Array<{ name: string; postings: number; confirmed_openings: number; unknown_openings: number }>;
+    by_location: Array<{ name: string; postings: number; confirmed_openings: number; unknown_openings: number }>;
+  }>({ by_role: [], by_company: [], by_location: [] });
+
+  const [loadingJobs, setLoadingJobs] = useState(true);
+  const [scheduler, setScheduler] = useState<SchedulerStatus>({
+    active: false,
+    run_id: null,
+    current_source: null,
+    completed_sources: 0,
+    total_sources: 0,
+    added: 0,
+    changed: 0,
+    errors: 0,
+    stale: false,
+    paused: false,
+    batch_version: 1,
+  });
+  const [pendingBatchNotice, setPendingBatchNotice] = useState(false);
+  const lastBatchRef = useRef<number>(1);
+
+  const [roleModalMode, setRoleModalMode] = useState<'add' | 'manage' | null>(null);
+  const [selectedVacancyId, setSelectedVacancyId] = useState<string | null>(null);
+  const [promptModalState, setPromptModalState] = useState<{ vid: string; mode: 'prompt' | 'keywords' } | null>(null);
+  const [tailorVacancyId, setTailorVacancyId] = useState<string | null>(null);
+
+  // Sync System theme live when Windows appearance changes
+  useEffect(() => {
+    applyDocumentTheme(theme);
+    if (theme !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = () => applyDocumentTheme('system');
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, [theme]);
+
+  const handleThemeChange = async (next: ThemeMode) => {
+    setTheme(next);
+    applyDocumentTheme(next);
+    try {
+      await apiSend('PUT', '/api/settings', { theme: next });
+    } catch {
+      // Keep local theme applied
+    }
+  };
+
+  // Initial bootstrap: load roles, theme, saved views, CSRF token, and scheduler status
+  useEffect(() => {
+    apiGet<any>('/api/bootstrap').then((boot) => {
+      setCsrfToken(boot.csrf_token || '');
+      const serverTheme = boot.settings?.theme;
+      if (serverTheme === 'dark' || serverTheme === 'light' || serverTheme === 'system') {
+        setTheme(serverTheme);
+        applyDocumentTheme(serverTheme);
+      }
+      const loadedRoles: RoleItem[] = boot.roles || [];
+      setRoles(loadedRoles);
+      if (boot.role_categories) setCategories(boot.role_categories);
+      setSavedViews(boot.saved_views || []);
+      if (boot.scheduler) {
+        setScheduler(boot.scheduler);
+        lastBatchRef.current = boot.scheduler.batch_version || 1;
+      }
+      const enabledIds = loadedRoles.filter((r) => r.state === 'enabled').map((r) => r.id);
+      setFilters((prev) => ({ ...prev, role_ids: enabledIds }));
+      setBootstrapped(true);
+    });
+  }, []);
+
+  const fetchJobs = useCallback(async (f: SearchFilters) => {
+    setLoadingJobs(true);
+    try {
+      const qs = new URLSearchParams();
+      if (f.q) qs.set('q', f.q);
+      for (const rid of f.role_ids) qs.append('role_ids', rid);
+      if (f.location) qs.set('location', f.location);
+      for (const el of f.eligibility) qs.append('eligibility', el);
+      qs.set('india_eligible_only', String(f.india_eligible_only));
+      qs.set('browse_all_remote', String(f.browse_all_remote));
+      qs.set('strict_filters', String(f.strict_filters));
+      if (f.work_mode !== 'all') qs.set('work_mode', f.work_mode);
+      if (f.seniority !== 'all') qs.set('seniority', f.seniority);
+      if (f.employment_type !== 'all') qs.set('employment_type', f.employment_type);
+      if (f.date_preset) qs.set('date_preset', f.date_preset);
+      if (f.date_from) qs.set('date_from', f.date_from);
+      if (f.date_to) qs.set('date_to', f.date_to);
+      if (f.experience_min) qs.set('experience_min', f.experience_min);
+      if (f.experience_max) qs.set('experience_max', f.experience_max);
+      if (f.salary_min_inr) qs.set('salary_min_inr', f.salary_min_inr);
+      if (f.openings_min) qs.set('openings_min', f.openings_min);
+      if (f.openings_max) qs.set('openings_max', f.openings_max);
+      if (f.exact_openings_only) qs.set('exact_openings_only', 'true');
+      if (f.unknown_openings_only) qs.set('unknown_openings_only', 'true');
+      qs.set('active_only', String(f.active_only));
+      if (f.unapplied_only) qs.set('unapplied_only', 'true');
+      if (f.direct_apply_only) qs.set('direct_apply_only', 'true');
+      if (f.contact_available) qs.set('contact_available', 'true');
+      if (f.application_status !== 'all') qs.set('application_status', f.application_status);
+      if (f.source_id) qs.set('source_id', f.source_id);
+      if (f.match_min) qs.set('match_min', f.match_min);
+      if (f.required_keyword) qs.set('required_keyword', f.required_keyword);
+      if (f.preferred_keyword) qs.set('preferred_keyword', f.preferred_keyword);
+      qs.set('sort_by', f.sort_by);
+      qs.set('sort_dir', f.sort_dir);
+
+      const res = await apiGet<any>(`/api/jobs?${qs.toString()}`);
+      setResults(res.items || []);
+      setTotalPostings(res.total_postings || 0);
+      setConfirmedOpenings(res.confirmed_openings || 0);
+      setUnknownOpenings(res.unknown_openings_postings || 0);
+      setGroups(res.groups || { by_role: [], by_company: [], by_location: [] });
+      if (res.scheduler) setScheduler(res.scheduler);
+      setPendingBatchNotice(false);
+    } finally {
+      setLoadingJobs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!bootstrapped) return;
+    const timer = setTimeout(() => {
+      void fetchJobs(filters);
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [bootstrapped, filters, fetchJobs]);
+
+  // Poll scheduler status & handle live batch updates cleanly without disrupting reading
+  useEffect(() => {
+    if (!bootstrapped) return;
+    const intervalMs = scheduler.active ? 2000 : 12000;
+    const id = setInterval(async () => {
+      try {
+        const st = await apiGet<SchedulerStatus>('/api/refresh/status');
+        setScheduler(st);
+        if (st.batch_version > lastBatchRef.current) {
+          lastBatchRef.current = st.batch_version;
+          const userReading = window.scrollY > 180 || selectedVacancyId !== null;
+          if (userReading) {
+            setPendingBatchNotice(true);
+          } else {
+            void fetchJobs(filters);
+          }
+        }
+      } catch {
+        // Offline / server busy
+      }
+    }, intervalMs);
+    return () => clearInterval(id);
+  }, [bootstrapped, scheduler.active, selectedVacancyId, filters, fetchJobs]);
+
+  const handleRefreshNow = async () => {
+    const res = await apiSend<{ scheduler: SchedulerStatus }>('POST', '/api/refresh', {
+      role_ids: filters.role_ids,
+    });
+    if (res.scheduler) setScheduler(res.scheduler);
+  };
+
+  const handleCancelRefresh = async () => {
+    const res = await apiSend<{ scheduler: SchedulerStatus }>('POST', '/api/refresh/cancel', {});
+    if (res.scheduler) setScheduler(res.scheduler);
+  };
+
+  const handleRolesUpdated = (nextRoles: RoleItem[], addedRoleId?: string) => {
+    setRoles(nextRoles);
+    const enabledIds = nextRoles.filter((r) => r.state === 'enabled').map((r) => r.id);
+    if (addedRoleId) {
+      // Save and search keeps existing selected roles plus newly added role
+      const merged = Array.from(new Set([...filters.role_ids, addedRoleId])).filter((id) =>
+        enabledIds.includes(id),
+      );
+      setFilters((prev) => ({ ...prev, role_ids: merged }));
+    } else {
+      // Drop paused/archived roles from active selection
+      setFilters((prev) => ({
+        ...prev,
+        role_ids: prev.role_ids.filter((id) => enabledIds.includes(id)),
+      }));
+    }
+  };
+
+  const handleSaveView = async (name: string, isAllEnabled: boolean) => {
+    const res = await apiSend<{ views: SavedView[] }>('POST', '/api/views', {
+      name,
+      is_all_enabled: isAllEnabled,
+      role_ids: isAllEnabled ? [] : filters.role_ids,
+      filters,
+      sort_by: filters.sort_by,
+      sort_dir: filters.sort_dir,
+    });
+    setSavedViews(res.views);
+  };
+
+  const handleApplyView = (view: SavedView) => {
+    const parsedFilters = JSON.parse(view.filters_json || '{}');
+    const enabledIds = roles.filter((r) => r.state === 'enabled').map((r) => r.id);
+    const viewRoleIds: string[] = view.is_all_enabled
+      ? enabledIds
+      : JSON.parse(view.role_ids_json || '[]');
+    setFilters({
+      ...DEFAULT_FILTERS,
+      ...parsedFilters,
+      role_ids: viewRoleIds,
+      sort_by: view.sort_by || 'posted_at',
+      sort_dir: (view.sort_dir as 'asc' | 'desc') || 'desc',
+    });
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col">
+      <TopBar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        theme={theme}
+        onChangeTheme={handleThemeChange}
+        scheduler={scheduler}
+        onRefreshNow={handleRefreshNow}
+        onCancelRefresh={handleCancelRefresh}
+      />
+
+      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 lg:px-6 py-4">
+        {activeTab === 'jobs' && (
+          <JobsView
+            roles={roles}
+            categories={categories}
+            savedViews={savedViews}
+            filters={filters}
+            onChangeFilters={setFilters}
+            results={results}
+            totalPostings={totalPostings}
+            confirmedOpenings={confirmedOpenings}
+            unknownOpenings={unknownOpenings}
+            groups={groups}
+            loading={loadingJobs}
+            scheduler={scheduler}
+            pendingBatchNotice={pendingBatchNotice}
+            onApplyBatchUpdates={() => void fetchJobs(filters)}
+            onOpenAddRole={(m) => setRoleModalMode(m)}
+            onSelectVacancy={(vid) => setSelectedVacancyId(vid)}
+            onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
+            onShortlisted={() => void fetchJobs(filters)}
+            onSearchAllEnabled={() => {
+              const allIds = roles.filter((r) => r.state === 'enabled').map((r) => r.id);
+              setFilters((prev) => ({ ...prev, role_ids: allIds }));
+              void apiSend('POST', '/api/refresh', { role_ids: allIds }).then((r: any) => {
+                if (r.scheduler) setScheduler(r.scheduler);
+              });
+            }}
+            onSearchSelected={() => {
+              void apiSend('POST', '/api/refresh', { role_ids: filters.role_ids }).then((r: any) => {
+                if (r.scheduler) setScheduler(r.scheduler);
+              });
+            }}
+            onSaveView={handleSaveView}
+            onApplyView={handleApplyView}
+          />
+        )}
+
+        {activeTab === 'insights' && (
+          <InsightsView
+            selectedRoleIds={filters.role_ids}
+            batchVersion={scheduler.batch_version}
+            onDrillDownToJobs={({ role_id, query }) => {
+              setFilters((prev) => ({
+                ...prev,
+                role_ids: role_id ? [role_id] : prev.role_ids,
+                q: query !== undefined ? query : prev.q,
+              }));
+              setActiveTab('jobs');
+            }}
+          />
+        )}
+
+        {activeTab === 'shortlist' && (
+          <ShortlistView
+            onSelectVacancy={(vid) => setSelectedVacancyId(vid)}
+            onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
+            onOpenTailor={(vid) => {
+              setTailorVacancyId(vid);
+              setActiveTab('resume');
+            }}
+          />
+        )}
+
+        {activeTab === 'applications' && (
+          <ApplicationsView onSelectVacancy={(vid) => setSelectedVacancyId(vid)} />
+        )}
+
+        {activeTab === 'resume' && (
+          <ResumeProfileView
+            roles={roles}
+            vacancies={results}
+            initialVacancyId={tailorVacancyId}
+            onProfileUpdated={(_prof: CandidateProfile) => {
+              void fetchJobs(filters);
+            }}
+          />
+        )}
+
+        {activeTab === 'sources' && <SourcesView />}
+
+        {activeTab === 'settings' && (
+          <SettingsView theme={theme} onChangeTheme={handleThemeChange} />
+        )}
+      </main>
+
+      {roleModalMode && (
+        <AddRoleModal
+          mode={roleModalMode}
+          roles={roles}
+          categories={categories}
+          onClose={() => setRoleModalMode(null)}
+          onRolesUpdated={handleRolesUpdated}
+        />
+      )}
+
+      {selectedVacancyId && (
+        <JobDrawer
+          vacancyId={selectedVacancyId}
+          onClose={() => setSelectedVacancyId(null)}
+          onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
+          onOpenTailor={(vid) => {
+            setSelectedVacancyId(null);
+            setTailorVacancyId(vid);
+            setActiveTab('resume');
+          }}
+          onShortlisted={() => void fetchJobs(filters)}
+        />
+      )}
+
+      {promptModalState && (
+        <PromptModal
+          vacancyId={promptModalState.vid}
+          activeQuery={filters.q}
+          requiredKw={filters.required_keyword}
+          preferredKw={filters.preferred_keyword}
+          initialView={promptModalState.mode}
+          onClose={() => setPromptModalState(null)}
+        />
+      )}
+    </div>
+  );
+}

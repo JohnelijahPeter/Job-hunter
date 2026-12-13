@@ -1,0 +1,5 @@
+# Pinned Windows build and tray dependencies for reproducible PyInstaller packaging
+pyinstaller==6.11.1
+pystray==0.19.5
+pillow==11.0.0
+six==1.17.0
