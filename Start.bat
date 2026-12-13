@@ -92,7 +92,7 @@ pause
 exit /b 2
 
 :launch_python
-powershell -NoProfile -WindowStyle Hidden -Command "try { $p = Start-Process -FilePath $env:JH_PY -ArgumentList '-X','utf8','-m','jobhunter' -WorkingDirectory $env:JH_DIR -WindowStyle Hidden -PassThru; Start-Sleep -Milliseconds 1200; if ($p.HasExited -and $p.ExitCode -ne 0) { exit $p.ExitCode } } catch { exit 1 }"
+powershell -NoProfile -WindowStyle Hidden -Command "try { $p = Start-Process -FilePath $env:JH_PY -ArgumentList '-X','utf8','-m','jobhunter' -WorkingDirectory $env:JH_DIR -PassThru; Start-Sleep -Milliseconds 1200; if ($p.HasExited -and $p.ExitCode -ne 0) { exit $p.ExitCode } } catch { exit 1 }"
 set "LAUNCH_RC=%ERRORLEVEL%"
 if not "%LAUNCH_RC%"=="0" (
     echo.
@@ -105,7 +105,7 @@ if not "%LAUNCH_RC%"=="0" (
 exit /b 0
 
 :launch_py_launcher
-powershell -NoProfile -WindowStyle Hidden -Command "try { $p = Start-Process -FilePath 'py' -ArgumentList '-3','-X','utf8','-m','jobhunter' -WorkingDirectory $env:JH_DIR -WindowStyle Hidden -PassThru; Start-Sleep -Milliseconds 1200; if ($p.HasExited -and $p.ExitCode -ne 0) { exit $p.ExitCode } } catch { exit 1 }"
+powershell -NoProfile -WindowStyle Hidden -Command "try { $p = Start-Process -FilePath 'py' -ArgumentList '-3','-X','utf8','-m','jobhunter' -WorkingDirectory $env:JH_DIR -PassThru; Start-Sleep -Milliseconds 1200; if ($p.HasExited -and $p.ExitCode -ne 0) { exit $p.ExitCode } } catch { exit 1 }"
 set "LAUNCH_RC=%ERRORLEVEL%"
 if not "%LAUNCH_RC%"=="0" (
     echo.

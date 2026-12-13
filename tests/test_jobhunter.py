@@ -456,7 +456,7 @@ class JobHunterAcceptanceTests(unittest.TestCase):
         self.assertFalse(_is_india_or_remote_loc("Indianapolis, Indiana"))
         self.assertTrue(_is_india_or_remote_loc("Bengaluru, India"))
 
-        # Verify standalone Python server serves JS/CSS with strict MIME types and reports app_dir
+        # Verify standalone Python server serves JS/CSS with strict MIME types, diagnostics, and host metadata
         from jobhunter.config import get_web_dir
 
         srv = create_server("127.0.0.1", 0)
@@ -468,6 +468,18 @@ class JobHunterAcceptanceTests(unittest.TestCase):
                 ping_data = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(ping_data.get("ok"))
                 self.assertTrue(bool(ping_data.get("app_dir")))
+                self.assertIn("host_mode", ping_data)
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/diagnostics", timeout=3) as resp:
+                diag_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(diag_data["web_bundle"]["healthy"])
+                self.assertTrue(diag_data["database"]["writable"])
+                self.assertIn("python_version", diag_data["runtime"])
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/settings", timeout=3) as resp:
+                settings_data = json.loads(resp.read().decode("utf-8"))["settings"]
+                self.assertEqual(settings_data.get("preferred_hours_ist"), "09:30-18:30")
+                self.assertEqual(settings_data.get("quiet_hours_ist"), "22:00-08:00")
+                self.assertEqual(settings_data.get("notify_min_score"), 75)
+                self.assertTrue(settings_data.get("close_to_tray"))
             assets_dir = get_web_dir() / "assets"
             js_files = list(assets_dir.glob("*.js")) if assets_dir.is_dir() else []
             self.assertTrue(len(js_files) >= 1, f"Expected built JS bundle in {assets_dir}")

@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 ROOT = Path(SPECPATH)
 WEB_DIR = ROOT / "web"
@@ -12,19 +13,35 @@ datas = []
 if WEB_DIR.is_dir():
     datas.append((str(WEB_DIR), "web"))
 
+for pkg in ("webview", "certifi"):
+    try:
+        datas += collect_data_files(pkg)
+    except Exception:
+        pass
+
+hidden = [
+    "pystray",
+    "PIL",
+    "PIL.Image",
+    "PIL.ImageDraw",
+    "sqlite3",
+    "xml.etree.ElementTree",
+    "webview",
+    "certifi",
+    "clr_loader",
+    "pythonnet",
+]
+try:
+    hidden += collect_submodules("webview")
+except Exception:
+    pass
+
 a = Analysis(
     [str(ROOT / "jobhunter" / "__main__.py")],
     pathex=[str(ROOT)],
     binaries=[],
     datas=datas,
-    hiddenimports=[
-        "pystray",
-        "PIL",
-        "PIL.Image",
-        "PIL.ImageDraw",
-        "sqlite3",
-        "xml.etree.ElementTree",
-    ],
+    hiddenimports=hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

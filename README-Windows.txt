@@ -3,25 +3,33 @@ Job Hunter for Windows (x64)
 
 Quick Start
 -----------
-1. Extract the complete JobHunter-Windows-x64.zip archive to any folder
-   (for example: C:\Users\YourName\Downloads\Job Radar).
-2. Double-click Start.bat.
-3. Your default browser opens automatically on Jobs with all 16 starter
-   roles enabled and Location defaulted to India + India-eligible remote.
-4. Search all enabled roles, add custom roles (+ Add role), filter by
-   skills, openings, and remote eligibility, inspect details, shortlist
-   openings, and copy deterministic ATS resume prompts or export DOCX/PDF.
+1. Extract the complete archive to any folder
+   (for example: C:\Users\YourName\Downloads\JobHunter).
+2. Double-click Start.bat (or run Build-Windows.bat first to create
+   a self-contained JobHunter.exe without requiring Python).
+3. Job Hunter launches as a native Windows desktop window powered by
+   Microsoft Edge WebView2 (or automatically falls back to your default
+   browser if WebView2 or pywebview is unavailable).
+4. Search begins automatically on launch. Open "Live Search Monitor"
+   from the left navigation rail or bottom status bar to trace every
+   source and discovered job in real time.
+
+Built-In Windows Diagnostics
+----------------------------
+- Click "Diagnostics" on the bottom status bar (or open
+  "Settings & Health" in the left rail) to check Edge WebView2 status,
+  UI asset bundle integrity, SQLite writability, TLS certificate store,
+  proxy environment, startup logs, and live outbound source connectivity.
 
 System Tray & Background Refresh
 --------------------------------
-- Closing the browser window keeps Job Hunter running quietly in your
-  Windows notification tray (Open dashboard, Pause/Resume refresh,
-  Open logs folder, Quit).
-- Reopening Start.bat reuses the running instance instead of launching
-  a duplicate background process.
-- Scheduled updates pause automatically when Windows sleeps or shuts down
-  and resume on wake or next launch.
-- Optional "Start at Windows sign-in" can be enabled in Settings.
+- Closing the desktop window minimizes Job Hunter quietly to the Windows
+  notification tray (configurable in Settings & Health).
+- Tray actions: Open Job Hunter, Search now, Pause/Resume search,
+  Open logs folder, and Quit.
+- Reopening Start.bat focuses the running window instead of starting a
+  duplicate background process.
+- Optional "Start at Windows sign-in" can be enabled in Settings & Health.
 
 Data, Settings & Logs
 ---------------------

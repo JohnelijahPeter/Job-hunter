@@ -2,14 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGet, apiSend, setCsrfToken } from './api';
 import { AddRoleModal } from './components/AddRoleModal';
 import { ApplicationsView } from './components/ApplicationsView';
+import { DiagnosticsPanel } from './components/DiagnosticsPanel';
 import { InsightsView } from './components/InsightsView';
 import { JobDrawer } from './components/JobDrawer';
 import { JobsView } from './components/JobsView';
 import { LiveSearchView } from './components/LiveSearchView';
+import { LiveStatusBar } from './components/LiveStatusBar';
 import { PromptModal } from './components/PromptModal';
 import { ResumeProfileView } from './components/ResumeProfileView';
 import { SettingsView } from './components/SettingsView';
 import { ShortlistView } from './components/ShortlistView';
+import { SidebarNav } from './components/SidebarNav';
 import { SourcesView } from './components/SourcesView';
 import { TopBar } from './components/TopBar';
 import type {
@@ -110,6 +113,14 @@ export default function App() {
     return 'dark';
   });
 
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [hostMode, setHostMode] = useState<string>('browser');
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [isDesktopSplit, setIsDesktopSplit] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(min-width: 1024px)').matches : true,
+  );
+
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [categories, setCategories] = useState<string[]>([
     'Network and Security',
@@ -146,9 +157,12 @@ export default function App() {
   const [pendingBatchNotice, setPendingBatchNotice] = useState(false);
   const [newlyArrivedIds, setNewlyArrivedIds] = useState<Record<string, number>>({});
   const lastBatchRef = useRef<number>(1);
+  const lastRunIdRef = useRef<string | null>(null);
+  const schedulerActiveRef = useRef<boolean>(false);
   const filtersRef = useRef<SearchFilters>(DEFAULT_FILTERS);
   const fetchReqIdRef = useRef<number>(0);
   const autoStartedRef = useRef<boolean>(false);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
 
   const [roleModalMode, setRoleModalMode] = useState<'add' | 'manage' | null>(null);
   const [selectedVacancyId, setSelectedVacancyId] = useState<string | null>(null);
@@ -158,6 +172,19 @@ export default function App() {
   useEffect(() => {
     filtersRef.current = filters;
   }, [filters]);
+
+  useEffect(() => {
+    schedulerActiveRef.current = scheduler.active;
+  }, [scheduler.active]);
+
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => setIsDesktopSplit(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   // Sync System theme live when Windows appearance changes
   useEffect(() => {
@@ -179,10 +206,11 @@ export default function App() {
     }
   };
 
-  // Initial bootstrap: load roles, theme, saved views, CSRF token, and scheduler status
+  // Initial bootstrap: load roles, theme, saved views, host mode, CSRF token, and scheduler status
   useEffect(() => {
     apiGet<any>('/api/bootstrap').then((boot) => {
       setCsrfToken(boot.csrf_token || '');
+      if (boot.host_mode) setHostMode(boot.host_mode);
       const serverTheme = boot.settings?.theme;
       if (serverTheme === 'dark' || serverTheme === 'light' || serverTheme === 'system') {
         setTheme(serverTheme);
@@ -308,13 +336,6 @@ export default function App() {
   }, []);
 
   // Real-time SSE stream + resilient polling fallback so live progress & results never freeze
-  const lastRunIdRef = useRef<string | null>(null);
-  const schedulerActiveRef = useRef<boolean>(false);
-
-  useEffect(() => {
-    schedulerActiveRef.current = scheduler.active;
-  }, [scheduler.active]);
-
   useEffect(() => {
     if (!bootstrapped) return;
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
@@ -325,7 +346,7 @@ export default function App() {
       syncTimer = setTimeout(() => {
         syncTimer = null;
         void fetchJobs(filtersRef.current, true);
-        if (window.scrollY > 240) {
+        if ((mainScrollRef.current?.scrollTop ?? 0) > 240 || window.scrollY > 240) {
           setPendingBatchNotice(true);
         }
       }, 100);
@@ -414,13 +435,11 @@ export default function App() {
     setRoles(nextRoles);
     const enabledIds = nextRoles.filter((r) => r.state === 'enabled').map((r) => r.id);
     if (addedRoleId) {
-      // Save and search keeps existing selected roles plus newly added role
       const merged = Array.from(new Set([...filters.role_ids, addedRoleId])).filter((id) =>
         enabledIds.includes(id),
       );
       setFilters((prev) => ({ ...prev, role_ids: merged }));
     } else {
-      // Drop paused/archived roles from active selection
       setFilters((prev) => ({
         ...prev,
         role_ids: prev.role_ids.filter((id) => enabledIds.includes(id)),
@@ -455,124 +474,158 @@ export default function App() {
     });
   };
 
+  const useInlineSplitDrawer = activeTab === 'jobs' && isDesktopSplit;
+
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col">
-      <TopBar
+    <div className="h-screen overflow-hidden bg-[#F3F5F8] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex">
+      {/* Persistent Left Windows Navigation Rail */}
+      <SidebarNav
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        theme={theme}
-        onChangeTheme={handleThemeChange}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
         scheduler={scheduler}
-        onRefreshNow={handleRefreshNow}
-        onCancelRefresh={handleCancelRefresh}
+        totalPostings={totalPostings}
       />
 
-      <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 lg:px-6 py-4">
-        {activeTab === 'jobs' && (
-          <JobsView
-            roles={roles}
-            categories={categories}
-            savedViews={savedViews}
-            filters={filters}
-            onChangeFilters={setFilters}
-            results={results}
-            totalPostings={totalPostings}
-            confirmedOpenings={confirmedOpenings}
-            unknownOpenings={unknownOpenings}
-            groups={groups}
-            loading={loadingJobs}
-            scheduler={scheduler}
-            pendingBatchNotice={pendingBatchNotice}
-            newlyArrivedIds={newlyArrivedIds}
-            onApplyBatchUpdates={() => {
-              setPendingBatchNotice(false);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-              void fetchJobs(filters, true);
-            }}
-            onOpenAddRole={(m) => setRoleModalMode(m)}
-            onSelectVacancy={(vid) => setSelectedVacancyId(vid)}
-            onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
-            onShortlisted={() => void fetchJobs(filters, true)}
-            onSearchAllEnabled={() => {
-              const allIds = roles.filter((r) => r.state === 'enabled').map((r) => r.id);
-              setFilters((prev) => ({ ...prev, role_ids: allIds }));
-              void apiSend('POST', '/api/refresh', { role_ids: allIds }).then((r: any) => {
-                if (r.scheduler) setScheduler(r.scheduler);
-              });
-            }}
-            onSearchSelected={() => {
-              void apiSend('POST', '/api/refresh', { role_ids: filters.role_ids }).then((r: any) => {
-                if (r.scheduler) setScheduler(r.scheduler);
-              });
-            }}
-            onSaveView={handleSaveView}
-            onApplyView={handleApplyView}
-            onOpenLiveSearch={() => setActiveTab('live-search')}
-          />
-        )}
+      {/* Right Workspace Column: Command Header + Scrollable Canvas + Persistent Live Status Bar */}
+      <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <TopBar
+          activeTab={activeTab}
+          onOpenMobileNav={() => setMobileNavOpen(true)}
+          theme={theme}
+          onChangeTheme={handleThemeChange}
+          scheduler={scheduler}
+          onRefreshNow={handleRefreshNow}
+          onCancelRefresh={handleCancelRefresh}
+        />
 
-        {activeTab === 'live-search' && (
-          <LiveSearchView
-            scheduler={scheduler}
-            roles={roles}
-            totalPostings={totalPostings}
-            onRefreshNow={handleRefreshNow}
-            onCancelRefresh={handleCancelRefresh}
-            onOpenJobs={(vid) => {
-              setActiveTab('jobs');
-              if (vid) setSelectedVacancyId(vid);
-            }}
-          />
-        )}
+        <main ref={mainScrollRef} className="flex-1 overflow-y-auto px-4 lg:px-6 py-4">
+          <div className="w-full max-w-[1600px] mx-auto">
+            {activeTab === 'jobs' && (
+              <JobsView
+                roles={roles}
+                categories={categories}
+                savedViews={savedViews}
+                filters={filters}
+                onChangeFilters={setFilters}
+                results={results}
+                totalPostings={totalPostings}
+                confirmedOpenings={confirmedOpenings}
+                unknownOpenings={unknownOpenings}
+                groups={groups}
+                loading={loadingJobs}
+                scheduler={scheduler}
+                pendingBatchNotice={pendingBatchNotice}
+                newlyArrivedIds={newlyArrivedIds}
+                selectedVacancyId={selectedVacancyId}
+                isDesktopSplit={isDesktopSplit}
+                onApplyBatchUpdates={() => {
+                  setPendingBatchNotice(false);
+                  mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+                  void fetchJobs(filters, true);
+                }}
+                onOpenAddRole={(m) => setRoleModalMode(m)}
+                onSelectVacancy={(vid) => setSelectedVacancyId(vid)}
+                onCloseDrawer={() => setSelectedVacancyId(null)}
+                onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
+                onOpenTailor={(vid) => {
+                  setSelectedVacancyId(null);
+                  setTailorVacancyId(vid);
+                  setActiveTab('resume');
+                }}
+                onShortlisted={() => void fetchJobs(filters, true)}
+                onSearchAllEnabled={() => {
+                  const allIds = roles.filter((r) => r.state === 'enabled').map((r) => r.id);
+                  setFilters((prev) => ({ ...prev, role_ids: allIds }));
+                  void apiSend('POST', '/api/refresh', { role_ids: allIds }).then((r: any) => {
+                    if (r.scheduler) setScheduler(r.scheduler);
+                  });
+                }}
+                onSearchSelected={() => {
+                  void apiSend('POST', '/api/refresh', { role_ids: filters.role_ids }).then((r: any) => {
+                    if (r.scheduler) setScheduler(r.scheduler);
+                  });
+                }}
+                onSaveView={handleSaveView}
+                onApplyView={handleApplyView}
+                onOpenLiveSearch={() => setActiveTab('live-search')}
+              />
+            )}
 
-        {activeTab === 'insights' && (
-          <InsightsView
-            selectedRoleIds={filters.role_ids}
-            batchVersion={scheduler.batch_version}
-            onDrillDownToJobs={({ role_id, query }) => {
-              setFilters((prev) => ({
-                ...prev,
-                role_ids: role_id ? [role_id] : prev.role_ids,
-                q: query !== undefined ? query : prev.q,
-              }));
-              setActiveTab('jobs');
-            }}
-          />
-        )}
+            {activeTab === 'live-search' && (
+              <LiveSearchView
+                scheduler={scheduler}
+                roles={roles}
+                totalPostings={totalPostings}
+                onRefreshNow={handleRefreshNow}
+                onCancelRefresh={handleCancelRefresh}
+                onOpenJobs={(vid) => {
+                  setActiveTab('jobs');
+                  if (vid) setSelectedVacancyId(vid);
+                }}
+              />
+            )}
 
-        {activeTab === 'shortlist' && (
-          <ShortlistView
-            batchVersion={scheduler.batch_version}
-            onSelectVacancy={(vid) => setSelectedVacancyId(vid)}
-            onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
-            onOpenTailor={(vid) => {
-              setTailorVacancyId(vid);
-              setActiveTab('resume');
-            }}
-          />
-        )}
+            {activeTab === 'insights' && (
+              <InsightsView
+                selectedRoleIds={filters.role_ids}
+                batchVersion={scheduler.batch_version}
+                onDrillDownToJobs={({ role_id, query }) => {
+                  setFilters((prev) => ({
+                    ...prev,
+                    role_ids: role_id ? [role_id] : prev.role_ids,
+                    q: query !== undefined ? query : prev.q,
+                  }));
+                  setActiveTab('jobs');
+                }}
+              />
+            )}
 
-        {activeTab === 'applications' && (
-          <ApplicationsView onSelectVacancy={(vid) => setSelectedVacancyId(vid)} />
-        )}
+            {activeTab === 'shortlist' && (
+              <ShortlistView
+                batchVersion={scheduler.batch_version}
+                onSelectVacancy={(vid) => setSelectedVacancyId(vid)}
+                onOpenPrompt={(vid, mode) => setPromptModalState({ vid, mode })}
+                onOpenTailor={(vid) => {
+                  setTailorVacancyId(vid);
+                  setActiveTab('resume');
+                }}
+              />
+            )}
 
-        {activeTab === 'resume' && (
-          <ResumeProfileView
-            roles={roles}
-            vacancies={results}
-            initialVacancyId={tailorVacancyId}
-            onProfileUpdated={(_prof: CandidateProfile) => {
-              void fetchJobs(filters, true);
-            }}
-          />
-        )}
+            {activeTab === 'applications' && (
+              <ApplicationsView onSelectVacancy={(vid) => setSelectedVacancyId(vid)} />
+            )}
 
-        {activeTab === 'sources' && <SourcesView batchVersion={scheduler.batch_version} />}
+            {activeTab === 'resume' && (
+              <ResumeProfileView
+                roles={roles}
+                vacancies={results}
+                initialVacancyId={tailorVacancyId}
+                onProfileUpdated={(_prof: CandidateProfile) => {
+                  void fetchJobs(filters, true);
+                }}
+              />
+            )}
 
-        {activeTab === 'settings' && (
-          <SettingsView theme={theme} onChangeTheme={handleThemeChange} />
-        )}
-      </main>
+            {activeTab === 'sources' && <SourcesView batchVersion={scheduler.batch_version} />}
+
+            {activeTab === 'settings' && (
+              <SettingsView theme={theme} onChangeTheme={handleThemeChange} />
+            )}
+          </div>
+        </main>
+
+        <LiveStatusBar
+          scheduler={scheduler}
+          hostMode={hostMode}
+          onOpenMonitor={() => setActiveTab('live-search')}
+          onOpenDiagnostics={() => setDiagnosticsOpen(true)}
+        />
+      </div>
 
       {roleModalMode && (
         <AddRoleModal
@@ -584,7 +637,7 @@ export default function App() {
         />
       )}
 
-      {selectedVacancyId && (
+      {selectedVacancyId && !useInlineSplitDrawer && (
         <JobDrawer
           vacancyId={selectedVacancyId}
           onClose={() => setSelectedVacancyId(null)}
@@ -607,6 +660,19 @@ export default function App() {
           initialView={promptModalState.mode}
           onClose={() => setPromptModalState(null)}
         />
+      )}
+
+      {diagnosticsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Windows Runtime and Network Diagnostics"
+        >
+          <div className="w-full max-w-3xl max-h-[85vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 shadow-2xl">
+            <DiagnosticsPanel onClose={() => setDiagnosticsOpen(false)} />
+          </div>
+        </div>
       )}
     </div>
   );

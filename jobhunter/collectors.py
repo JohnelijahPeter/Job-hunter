@@ -6,6 +6,7 @@ import ipaddress
 import json
 import re
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -57,7 +58,20 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
-_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+def _build_https_opener(use_certifi: bool = False) -> urllib.request.OpenerDirector:
+    ctx = ssl.create_default_context()
+    if use_certifi:
+        try:
+            import certifi  # type: ignore
+
+            ctx = ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            pass
+    return urllib.request.build_opener(_SafeRedirectHandler(), urllib.request.HTTPSHandler(context=ctx))
+
+
+_OPENER = _build_https_opener(use_certifi=False)
+_CERTIFI_OPENER = _build_https_opener(use_certifi=True)
 
 
 def _wait_domain_rate_limit(domain: str, min_interval_sec: float = 0.8) -> None:
@@ -99,7 +113,7 @@ def check_robots_allowed(url: str, timeout: float = 5.0) -> tuple[bool, str]:
 
 def fetch_url(url: str, timeout: float = 12.0, retries: int = 1, respect_robots: bool = True) -> tuple[int, str, str]:
     """
-    Fetch a public HTTP(S) URL safely with redirect validation, rate limiting, and bounded backoff.
+    Fetch a public HTTP(S) URL safely with redirect validation, TLS cert fallback, rate limiting, and bounded backoff.
     Returns (http_status, final_url, body_text).
     """
     ok, reason = is_public_destination(url)
@@ -113,6 +127,7 @@ def fetch_url(url: str, timeout: float = 12.0, retries: int = 1, respect_robots:
 
     domain = urllib.parse.urlparse(url).netloc.lower()
     last_exc: Exception | None = None
+    active_opener = _OPENER
     for attempt in range(retries + 1):
         _wait_domain_rate_limit(domain)
         try:
@@ -123,7 +138,7 @@ def fetch_url(url: str, timeout: float = 12.0, retries: int = 1, respect_robots:
                     "Accept": "application/json, text/html, application/rss+xml, application/xml;q=0.9, */*;q=0.8",
                 },
             )
-            with _OPENER.open(req, timeout=timeout) as resp:
+            with active_opener.open(req, timeout=timeout) as resp:
                 status = getattr(resp, "status", 200)
                 final_url = resp.geturl()
                 # Re-validate final URL after redirects
@@ -137,7 +152,11 @@ def fetch_url(url: str, timeout: float = 12.0, retries: int = 1, respect_robots:
             if exc.code in (403, 429):
                 raise PermissionError(f"Access barrier HTTP {exc.code}") from exc
             if exc.code == 404:
-                raise FileNotFoundError(f"HTTP 404 Not Found") from exc
+                raise FileNotFoundError("HTTP 404 Not Found") from exc
+            last_exc = exc
+        except (ssl.SSLError, urllib.error.URLError) as exc:
+            if "certificate verify failed" in str(exc).lower() and active_opener is _OPENER:
+                active_opener = _CERTIFI_OPENER
             last_exc = exc
         except Exception as exc:
             last_exc = exc

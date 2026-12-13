@@ -31,6 +31,7 @@ from jobhunter.db import (
     restore_backup_bytes,
     utc_now_iso,
 )
+from jobhunter.diagnostics import collect_system_diagnostics, probe_source_connectivity
 from jobhunter.exporter import export_rows_csv, export_rows_xlsx
 from jobhunter.extractor import validate_public_http_url
 from jobhunter.ingest import ingest_raw_items
@@ -47,9 +48,17 @@ from jobhunter.resume_io import (
 from jobhunter.scheduler import SCHEDULER
 from jobhunter.scorer import score_vacancy_against_profile
 from jobhunter.search import format_age_ist, format_ist_display, search_vacancies
-from jobhunter.windows_integration import open_logs_folder, set_windows_startup
+from jobhunter.windows_integration import open_logs_folder, set_windows_startup, show_desktop_window
 
 CSRF_TOKEN = os.environ.get("JOBHUNTER_CSRF_TOKEN") or secrets.token_urlsafe(32)
+HOST_MODE = "browser"
+WEBVIEW_DETAIL = "Local web server"
+
+
+def set_runtime_host_info(host_mode: str, webview_detail: str = "") -> None:
+    global HOST_MODE, WEBVIEW_DETAIL
+    HOST_MODE = host_mode
+    WEBVIEW_DETAIL = webview_detail
 
 _WEB_MIME_TYPES: dict[str, str] = {
     ".html": "text/html; charset=utf-8",
@@ -223,8 +232,14 @@ class JobHunterHandler(BaseHTTPRequestHandler):
                     "app": "JobHunter",
                     "csrf_token": CSRF_TOKEN,
                     "app_dir": str(get_base_resource_dir().resolve()),
+                    "host_mode": HOST_MODE,
+                    "webview_detail": WEBVIEW_DETAIL,
                 },
             )
+            return
+
+        if path == "/api/diagnostics":
+            self._send_json(HTTPStatus.OK, collect_system_diagnostics(HOST_MODE, WEBVIEW_DETAIL))
             return
 
         if path == "/api/stream":
@@ -245,6 +260,8 @@ class JobHunterHandler(BaseHTTPRequestHandler):
                 sources = [dict(r) for r in conn.execute("SELECT * FROM sources WHERE is_fixture = 0 ORDER BY name").fetchall()]
                 self._send_json(HTTPStatus.OK, {
                     "csrf_token": CSRF_TOKEN,
+                    "host_mode": HOST_MODE,
+                    "webview_detail": WEBVIEW_DETAIL,
                     "settings": settings,
                     "roles": roles,
                     "role_categories": ROLE_CATEGORIES,
@@ -519,6 +536,22 @@ class JobHunterHandler(BaseHTTPRequestHandler):
             paused = bool(body.get("paused", not SCHEDULER.is_paused()))
             SCHEDULER.set_paused(paused)
             self._send_json(HTTPStatus.OK, {"paused": paused, "scheduler": SCHEDULER.get_status()})
+            return
+
+        if path == "/api/diagnostics/probe":
+            probes = probe_source_connectivity(timeout=7.0)
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "diagnostics": collect_system_diagnostics(HOST_MODE, WEBVIEW_DETAIL),
+                    "probes": probes,
+                },
+            )
+            return
+
+        if path == "/api/system/focus":
+            focused = show_desktop_window()
+            self._send_json(HTTPStatus.OK, {"focused": focused, "host_mode": HOST_MODE})
             return
 
         if path == "/api/system/open-logs":
@@ -1050,7 +1083,21 @@ class JobHunterHandler(BaseHTTPRequestHandler):
 
             if path == "/api/settings" and method in ("PUT", "POST"):
                 now = utc_now_iso()
-                for key in ("theme", "refresh_interval_minutes", "refresh_paused", "startup_at_signin", "default_location_filter", "default_sort_by", "default_sort_dir"):
+                allowed_settings = (
+                    "theme",
+                    "refresh_interval_minutes",
+                    "refresh_paused",
+                    "startup_at_signin",
+                    "close_to_tray",
+                    "preferred_hours_ist",
+                    "notifications_enabled",
+                    "quiet_hours_ist",
+                    "notify_min_score",
+                    "default_location_filter",
+                    "default_sort_by",
+                    "default_sort_dir",
+                )
+                for key in allowed_settings:
                     if key in body:
                         conn.execute("INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) VALUES (?, ?, ?)", (key, json.dumps(body[key]), now))
                 if "refresh_paused" in body:

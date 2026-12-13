@@ -5,6 +5,7 @@ import type { VacancyScore } from '../types';
 
 interface JobDrawerProps {
   vacancyId: string;
+  inline?: boolean;
   onClose: () => void;
   onOpenPrompt: (vacancyId: string, mode: 'prompt' | 'keywords') => void;
   onOpenTailor: (vacancyId: string) => void;
@@ -30,6 +31,7 @@ const np = (val: unknown): string => {
 
 export const JobDrawer: React.FC<JobDrawerProps> = ({
   vacancyId,
+  inline = false,
   onClose,
   onOpenPrompt,
   onOpenTailor,
@@ -76,10 +78,15 @@ export const JobDrawer: React.FC<JobDrawerProps> = ({
   const directUrl = v?.apply_url && v.apply_url !== v.original_listing_url ? v.apply_url : null;
   const fallbackUrl = v?.original_listing_url && v.original_listing_url !== 'Not published' ? v.original_listing_url : null;
 
-  return (
-    <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/50 backdrop-blur-[1px]" role="dialog" aria-modal="true" aria-label="Vacancy Details">
-      <div className="w-full max-w-2xl h-full bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">
+  const panelBody = (
+    <div
+      className={
+        inline
+          ? 'w-full h-full bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl flex flex-col overflow-hidden'
+          : 'w-full max-w-2xl h-full bg-white dark:bg-[#111827] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col'
+      }
+    >
+      <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4 shrink-0">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               {v ? v.title : 'Loading vacancy...'}
@@ -306,6 +313,19 @@ export const JobDrawer: React.FC<JobDrawerProps> = ({
           )}
         </div>
       </div>
+  );
+
+  if (inline) {
+    return (
+      <aside aria-label="Vacancy Details" className="w-full h-full">
+        {panelBody}
+      </aside>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-40 flex justify-end bg-slate-950/50 backdrop-blur-[1px]" role="dialog" aria-modal="true" aria-label="Vacancy Details">
+      {panelBody}
     </div>
   );
 };

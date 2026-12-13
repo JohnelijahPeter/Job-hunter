@@ -260,3 +260,55 @@ export interface SourceRecord {
   error_count: number;
   parser_warning: string | null;
 }
+
+export interface SourceProbeResult {
+  id: string;
+  name: string;
+  probe_url: string;
+  dns_ok: boolean;
+  http_status: number;
+  latency_ms: number;
+  ok: boolean;
+  error: string | null;
+}
+
+export interface DiagnosticsReport {
+  checked_at: string;
+  runtime: {
+    platform: string;
+    is_windows: boolean;
+    python_version: string;
+    host_mode: string;
+    webview_detail: string;
+    app_dir: string;
+    certifi_available: boolean;
+    proxy_detected: boolean;
+    proxy_schemes: string[];
+  };
+  web_bundle: {
+    path: string;
+    index_html: boolean;
+    js_assets: number;
+    css_assets: number;
+    healthy: boolean;
+  };
+  database: {
+    path: string;
+    exists: boolean;
+    writable: boolean;
+    vacancies_count: number;
+    sources_enabled: number;
+  };
+  recent_runs: Array<{
+    id: string;
+    trigger_type: string;
+    status: string;
+    started_at: string;
+    finished_at: string | null;
+    completed_queries: number;
+    total_queries: number;
+    new_vacancies: number;
+    updated_vacancies: number;
+  }>;
+  startup_log_tail: string[];
+}

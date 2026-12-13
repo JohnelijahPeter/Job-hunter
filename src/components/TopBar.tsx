@@ -1,10 +1,10 @@
 import React from 'react';
-import { Moon, RefreshCw, Square, Sun, Monitor } from 'lucide-react';
+import { ExternalLink, Menu, Monitor, Moon, RefreshCw, Square, Sun } from 'lucide-react';
 import type { NavTab, SchedulerStatus, ThemeMode } from '../types';
 
 interface TopBarProps {
   activeTab: NavTab;
-  onSelectTab: (tab: NavTab) => void;
+  onOpenMobileNav: () => void;
   theme: ThemeMode;
   onChangeTheme: (theme: ThemeMode) => void;
   scheduler: SchedulerStatus;
@@ -12,16 +12,16 @@ interface TopBarProps {
   onCancelRefresh: () => void;
 }
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
-  { id: 'jobs', label: 'Jobs' },
-  { id: 'live-search', label: 'Live Search' },
-  { id: 'insights', label: 'Insights' },
-  { id: 'shortlist', label: 'Shortlist' },
-  { id: 'applications', label: 'Applications' },
-  { id: 'resume', label: 'Résumé' },
-  { id: 'sources', label: 'Sources' },
-  { id: 'settings', label: 'Settings' },
-];
+const TAB_LABELS: Record<NavTab, string> = {
+  jobs: 'Jobs Workspace',
+  'live-search': 'Live Search Monitor',
+  insights: 'Market Insights',
+  shortlist: 'Shortlist',
+  applications: 'Applications',
+  resume: 'Résumé & Profile',
+  sources: 'Job Sources',
+  settings: 'Settings & Health',
+};
 
 const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; Icon: React.FC<{ className?: string }> }> = [
   { id: 'dark', label: 'Dark', Icon: Moon },
@@ -31,7 +31,7 @@ const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; Icon: React.FC<{ clas
 
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
-  onSelectTab,
+  onOpenMobileNav,
   theme,
   onChangeTheme,
   scheduler,
@@ -49,47 +49,31 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-30 h-14 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-sm px-4 lg:px-6 flex items-center justify-between gap-8">
-      {/* Zone 1: Brand Wordmark */}
-      <button
-        type="button"
-        onClick={() => onSelectTab('jobs')}
-        className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded"
-      >
-        Job Hunter
-      </button>
+    <header className="h-14 shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-sm px-4 lg:px-6 flex items-center justify-between gap-4">
+      {/* Left Zone: Mobile menu button + Contextual Breadcrumb */}
+      <div className="flex items-center gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={onOpenMobileNav}
+          aria-label="Open navigation menu"
+          className="lg:hidden p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+        >
+          <Menu className="w-4 h-4" />
+        </button>
 
-      {/* Zone 2: Clean single-line navigation links */}
-      <nav aria-label="Primary navigation" className="flex items-center gap-5 overflow-x-auto no-scrollbar">
-        {NAV_ITEMS.map((item) => {
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectTab(item.id)}
-              className={`relative py-4 text-sm font-medium whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded ${
-                active
-                  ? 'text-slate-950 dark:text-white'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
-              }`}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                {item.id === 'live-search' && scheduler.active && (
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
-                )}
-                <span>{item.label}</span>
-              </span>
-              {active && (
-                <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-500" />
-              )}
-            </button>
-          );
-        })}
-      </nav>
+        <div className="flex items-center gap-2 min-w-0 text-sm">
+          <span className="lg:hidden font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+            Job Hunter
+          </span>
+          <span className="lg:hidden text-slate-400" aria-hidden="true">/</span>
+          <h1 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            {TAB_LABELS[activeTab]}
+          </h1>
+        </div>
+      </div>
 
-      {/* Zone 3: Appearance selector + Refresh CTA */}
-      <div className="flex items-center gap-3 shrink-0">
+      {/* Right Zone: Appearance segmented switch + Separate tab popout + Refresh CTA */}
+      <div className="flex items-center gap-2.5 shrink-0">
         <div
           role="radiogroup"
           aria-label="Appearance"
@@ -109,7 +93,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 onKeyDown={(e) => handleThemeKeyDown(e, idx)}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                   active
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
@@ -120,6 +104,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           })}
         </div>
 
+        <a
+          href="?tab=live-search"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 transition-colors"
+        >
+          <ExternalLink className="w-3.5 h-3.5" />
+          <span>Popout monitor</span>
+        </a>
+
         {scheduler.active ? (
           <button
             type="button"
@@ -127,7 +121,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
           >
             <Square className="w-3.5 h-3.5" />
-            <span>Cancel ({scheduler.completed_sources}/{scheduler.total_sources || '?'})</span>
+            <span className="font-mono tabular-nums">
+              Cancel ({scheduler.completed_sources}/{scheduler.total_sources || '?'})
+            </span>
           </button>
         ) : (
           <button

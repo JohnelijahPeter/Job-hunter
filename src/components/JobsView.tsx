@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   ChevronDown,
@@ -6,7 +6,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Filter,
   Plus,
   Search,
   SlidersHorizontal,
@@ -15,6 +14,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { apiDownloadBlob, apiSend } from '../api';
+import { JobDrawer } from './JobDrawer';
 import type {
   RoleItem,
   SavedView,
@@ -42,10 +42,14 @@ interface JobsViewProps {
   scheduler: SchedulerStatus;
   pendingBatchNotice: boolean;
   newlyArrivedIds?: Record<string, number>;
+  selectedVacancyId?: string | null;
+  isDesktopSplit?: boolean;
   onApplyBatchUpdates: () => void;
   onOpenAddRole: (mode: 'add' | 'manage') => void;
   onSelectVacancy: (vid: string) => void;
+  onCloseDrawer?: () => void;
   onOpenPrompt: (vid: string, mode: 'prompt' | 'keywords') => void;
+  onOpenTailor?: (vid: string) => void;
   onShortlisted: () => void;
   onSearchAllEnabled: () => void;
   onSearchSelected: () => void;
@@ -78,10 +82,14 @@ export const JobsView: React.FC<JobsViewProps> = ({
   scheduler,
   pendingBatchNotice,
   newlyArrivedIds = {},
+  selectedVacancyId = null,
+  isDesktopSplit = false,
   onApplyBatchUpdates,
   onOpenAddRole,
   onSelectVacancy,
+  onCloseDrawer,
   onOpenPrompt,
+  onOpenTailor,
   onShortlisted,
   onSearchAllEnabled,
   onSearchSelected,
@@ -97,6 +105,26 @@ export const JobsView: React.FC<JobsViewProps> = ({
   const [showSaveView, setShowSaveView] = useState(false);
   const [suggestedDismissed, setSuggestedDismissed] = useState(false);
   const [selectedForShortlist, setSelectedForShortlist] = useState<Record<string, boolean>>({});
+  const [splitPct, setSplitPct] = useState<number>(58);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const startSplitResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const container = splitContainerRef.current;
+    if (!container) return;
+    const onMove = (ev: PointerEvent) => {
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setSplitPct(Math.max(38, Math.min(72, Math.round(pct))));
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const enabledRoles = useMemo(() => roles.filter((r) => r.state === 'enabled'), [roles]);
   const selectedRoleSet = useMemo(() => new Set(filters.role_ids), [filters.role_ids]);
@@ -855,66 +883,78 @@ export const JobsView: React.FC<JobsViewProps> = ({
         </section>
       )}
 
-      {/* High-Density Jobs Table */}
-      <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                <th className="py-2.5 px-3">Title &amp; Employer</th>
-                <th className="py-2.5 px-3">Place &amp; Mode</th>
-                <th className="py-2.5 px-3">Age (IST)</th>
-                <th className="py-2.5 px-3">Eligibility</th>
-                <th className="py-2.5 px-3 text-right">Openings</th>
-                <th className="py-2.5 px-3">Salary</th>
-                <th className="py-2.5 px-3 text-right">Match</th>
-                <th className="py-2.5 px-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80 text-xs">
-              {loading && results.length === 0 ? (
-                Array.from({ length: 6 }).map((_, idx) => (
-                  <tr key={idx} className="animate-pulse">
-                    <td colSpan={8} className="py-3.5 px-3">
-                      <div className="h-4 bg-slate-200 dark:bg-slate-800 rounded w-3/4" />
-                    </td>
+      {/* High-Density Jobs Table + Desktop Resizable Side-by-Side Split Detail Pane */}
+      {(() => {
+        const showSplit = Boolean(isDesktopSplit && selectedVacancyId);
+        const tableSection = (
+          <section
+            className={`rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden ${
+              showSplit ? 'h-full flex flex-col' : ''
+            }`}
+          >
+            <div className={showSplit ? 'flex-1 overflow-auto' : 'overflow-x-auto'}>
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-3">Title &amp; Employer</th>
+                    <th className="py-2.5 px-3">Place &amp; Mode</th>
+                    <th className="py-2.5 px-3">Age (IST)</th>
+                    <th className="py-2.5 px-3">Eligibility</th>
+                    <th className="py-2.5 px-3 text-right">Openings</th>
+                    <th className="py-2.5 px-3">Salary</th>
+                    <th className="py-2.5 px-3 text-right">Match</th>
+                    <th className="py-2.5 px-3 text-right">Actions</th>
                   </tr>
-                ))
-              ) : results.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="py-12 px-4 text-center space-y-2">
-                    <div className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                      {scheduler.active ? 'Searching enabled sources...' : 'No stored jobs match your current filters.'}
-                    </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {scheduler.active
-                        ? 'Results will appear automatically as sources finish.'
-                        : 'Try clearing restrictive filters, enabling additional sources, or clicking Refresh now.'}
-                    </p>
-                  </td>
-                </tr>
-              ) : (
-                results.map((job) => {
-                  const directUrl = job.apply_url && job.apply_url !== job.original_listing_url ? job.apply_url : null;
-                  const targetUrl = directUrl || (job.original_listing_url !== 'Not published' ? job.original_listing_url : null);
-                  const isFresh = Boolean(newlyArrivedIds[job.id]);
-                  return (
-                    <tr
-                      key={job.id}
-                      onClick={() => onSelectVacancy(job.id)}
-                      className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors ${
-                        isFresh ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-l-2 border-l-emerald-500' : ''
-                      }`}
-                    >
-                      <td className="py-2.5 px-3 max-w-[300px]">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{job.title}</span>
-                          {isFresh && (
-                            <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
-                              New
-                            </span>
-                          )}
+                </thead>
+                <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80 text-xs">
+                  {loading && results.length === 0 ? (
+                    Array.from({ length: 6 }).map((_, idx) => (
+                      <tr key={idx} className="animate-pulse">
+                        <td colSpan={8} className="py-3.5 px-3">
+                          <div className="h-4 bg-slate-200 dark:bg-slate-800 rounded w-3/4" />
+                        </td>
+                      </tr>
+                    ))
+                  ) : results.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-12 px-4 text-center space-y-2">
+                        <div className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                          {scheduler.active ? 'Searching enabled sources...' : 'No stored jobs match your current filters.'}
                         </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {scheduler.active
+                            ? 'Results will appear automatically as sources finish.'
+                            : 'Try clearing restrictive filters, enabling additional sources, or clicking Refresh now.'}
+                        </p>
+                      </td>
+                    </tr>
+                  ) : (
+                    results.map((job) => {
+                      const directUrl = job.apply_url && job.apply_url !== job.original_listing_url ? job.apply_url : null;
+                      const targetUrl = directUrl || (job.original_listing_url !== 'Not published' ? job.original_listing_url : null);
+                      const isFresh = Boolean(newlyArrivedIds[job.id]);
+                      const isSelected = selectedVacancyId === job.id;
+                      return (
+                        <tr
+                          key={job.id}
+                          onClick={() => onSelectVacancy(job.id)}
+                          className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-blue-50/80 dark:bg-blue-950/35'
+                              : isFresh
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/25'
+                              : ''
+                          }`}
+                        >
+                          <td className="py-2.5 px-3 max-w-[300px]">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{job.title}</span>
+                              {isFresh && (
+                                <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                                  New
+                                </span>
+                              )}
+                            </div>
                         <div className="text-slate-500 dark:text-slate-400 truncate mt-0.5">
                           <span>{job.employer}</span>
                           {job.matched_roles.length > 0 && (
@@ -1017,6 +1057,44 @@ export const JobsView: React.FC<JobsViewProps> = ({
           </table>
         </div>
       </section>
+        );
+
+        if (!showSplit || !selectedVacancyId) {
+          return tableSection;
+        }
+
+        return (
+          <div ref={splitContainerRef} className="flex items-stretch gap-0 h-[calc(100vh-17rem)] min-h-[460px]">
+            <div style={{ width: `${splitPct}%` }} className="min-w-[340px] h-full">
+              {tableSection}
+            </div>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize job list and detail pane"
+              tabIndex={0}
+              onPointerDown={startSplitResize}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft') setSplitPct((p) => Math.max(38, p - 3));
+                else if (e.key === 'ArrowRight') setSplitPct((p) => Math.min(72, p + 3));
+              }}
+              className="w-3 shrink-0 cursor-col-resize flex items-center justify-center group focus-visible:outline-none"
+            >
+              <div className="w-0.5 h-12 rounded-full bg-slate-300 dark:bg-slate-700 group-hover:bg-blue-500 transition-colors" />
+            </div>
+            <div style={{ width: `${100 - splitPct}%` }} className="min-w-[360px] h-full">
+              <JobDrawer
+                inline
+                vacancyId={selectedVacancyId}
+                onClose={onCloseDrawer || (() => {})}
+                onOpenPrompt={onOpenPrompt}
+                onOpenTailor={onOpenTailor || (() => {})}
+                onShortlisted={onShortlisted}
+              />
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
