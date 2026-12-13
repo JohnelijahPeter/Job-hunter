@@ -298,7 +298,8 @@ def parse_india_eligibility(
             city = "Bengaluru" if c in ("bengaluru", "bangalore") else ("Gurugram" if c in ("gurugram", "gurgaon") else c.title())
             break
 
-    has_india = bool(re.search(r"\bindia\b|\bist\b|tamil nadu|karnataka|maharashtra|telangana|haryana", combined)) or city is not None
+    has_ist = bool(re.search(r"\b(?:IST|India Standard Time)\b", f"{loc}\n{(full_text or '')[:2500]}"))
+    has_india = bool(re.search(r"\bindia\b|tamil nadu|karnataka|maharashtra|telangana|haryana", combined)) or has_ist or city is not None
 
     # Work mode detection
     wm = (work_mode_hint or "").lower().strip()

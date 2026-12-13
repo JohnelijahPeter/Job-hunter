@@ -385,9 +385,10 @@ class RefreshScheduler:
                 with self._lock:
                     self._last_batch_version += 1
                     discoveries = list(self._current_progress.get("recent_discoveries") or [])
+                    item_ids = counts.get("item_ids") or (counts.get("added_ids", []) + counts.get("changed_ids", []))
                     if counts["added"] > 0 or counts["changed"] > 0:
                         for idx, it in enumerate(batch_items[:4]):
-                            vid = counts["added_ids"][idx] if idx < len(counts["added_ids"]) else None
+                            vid = item_ids[idx] if idx < len(item_ids) else None
                             discoveries.insert(0, {
                                 "id": vid,
                                 "title": str(it.get("title") or "Job Opening"),

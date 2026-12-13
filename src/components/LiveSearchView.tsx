@@ -61,7 +61,19 @@ export const LiveSearchView: React.FC<LiveSearchViewProps> = ({
 
   const totalSources = scheduler.total_sources || 0;
   const completedSources = scheduler.completed_sources || 0;
-  const pct = totalSources > 0 ? Math.min(100, Math.round((completedSources / totalSources) * 100)) : 0;
+  const sources = scheduler.source_progress || [];
+  const fractionalDone =
+    sources.length > 0
+      ? sources.reduce((acc, src) => {
+          if (src.status === 'ok' || src.status === 'zero' || src.status === 'error' || src.status === 'blocked' || src.status === 'cancelled') {
+            return acc + 1;
+          }
+          const tot = Math.max(1, src.step_total || 1);
+          return acc + Math.min(1, (src.step_done || 0) / tot);
+        }, 0)
+      : completedSources;
+  const denom = sources.length > 0 ? sources.length : totalSources;
+  const pct = denom > 0 ? Math.min(100, Math.round((fractionalDone / denom) * 100)) : 0;
 
   const activeRoleNames =
     scheduler.active_roles && scheduler.active_roles.length > 0
@@ -69,7 +81,6 @@ export const LiveSearchView: React.FC<LiveSearchViewProps> = ({
       : roles.filter((r) => r.state === 'enabled').map((r) => r.name);
 
   const keywords = scheduler.search_keywords || [];
-  const sources = scheduler.source_progress || [];
   const logs = scheduler.activity_log || [];
   const discoveries = scheduler.recent_discoveries || [];
 

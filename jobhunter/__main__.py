@@ -60,6 +60,14 @@ def main(argv: list[str] | None = None) -> int:
         actual_port = httpd.server_address[1]
         dashboard_url = f"http://{DEFAULT_HOST}:{actual_port}"
         write_instance_lock(dashboard_url)
+        try:
+            from jobhunter.config import get_web_dir
+            log_file = get_logs_dir() / "startup.log"
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{stamp}] Started {dashboard_url} (web={get_web_dir()})\n")
+        except Exception:
+            pass
 
         SCHEDULER.start()
 

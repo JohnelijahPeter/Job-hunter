@@ -171,6 +171,16 @@ def _emit_chunked(
             on_batch(batch, label)
 
 
+def _is_india_or_remote_loc(loc: str) -> bool:
+    low = (loc or "").lower()
+    if re.search(r"\bindia\b|\bremote\b", low):
+        return True
+    return any(
+        re.search(rf"\b{c}\b", low)
+        for c in ("bengaluru", "bangalore", "chennai", "hyderabad", "pune", "mumbai", "gurugram", "gurgaon", "noida", "delhi", "kolkata", "kochi")
+    )
+
+
 def collect_from_source(
     source: dict[str, Any],
     role_keywords: list[str] | None = None,
@@ -186,7 +196,7 @@ def collect_from_source(
     """
     adapter = source.get("adapter_type", "custom_html")
     base_url = source.get("base_url", "")
-    config = source.get("config") or {}
+    config = source.get("config") or source.get("config_json") or {}
     if isinstance(config, str):
         try:
             config = json.loads(config)
@@ -378,7 +388,7 @@ def collect_from_source(
                     for job in data.get("jobs", []):
                         title = str(job.get("title") or "")
                         loc = str((job.get("location") or {}).get("name") or "")
-                        if "india" not in loc.lower() and "remote" not in loc.lower() and not any(c in loc.lower() for c in ("bengaluru", "bangalore", "chennai", "hyderabad", "pune", "mumbai", "gurugram", "noida", "delhi")):
+                        if not _is_india_or_remote_loc(loc):
                             continue
                         if not _matches_any_role_keyword(title, kw_seeds):
                             continue
@@ -431,7 +441,7 @@ def collect_from_source(
                         title = str(job.get("text") or "")
                         cats = job.get("categories") or {}
                         loc = str(cats.get("location") or "")
-                        if "india" not in loc.lower() and "remote" not in loc.lower() and not any(c in loc.lower() for c in ("bengaluru", "bangalore", "chennai", "hyderabad", "pune", "mumbai", "gurugram", "noida")):
+                        if not _is_india_or_remote_loc(loc):
                             continue
                         if not _matches_any_role_keyword(title, kw_seeds):
                             continue
@@ -483,7 +493,7 @@ def collect_from_source(
                     for job in data.get("jobs", []):
                         title = str(job.get("title") or "")
                         loc = str(job.get("location") or "")
-                        if "india" not in loc.lower() and "remote" not in loc.lower() and not any(c in loc.lower() for c in ("bengaluru", "bangalore", "chennai", "hyderabad", "pune", "mumbai")):
+                        if not _is_india_or_remote_loc(loc):
                             continue
                         if not _matches_any_role_keyword(title, kw_seeds):
                             continue

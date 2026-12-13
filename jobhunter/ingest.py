@@ -108,6 +108,7 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
     duplicate = 0
     added_ids: list[str] = []
     changed_ids: list[str] = []
+    item_ids: list[str] = []
 
     for raw in raw_items:
         payload = extract_vacancy_payload(raw, alias_dict=alias_dict)
@@ -220,6 +221,8 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
                 """
                 UPDATE vacancies SET
                     last_seen_at = ?, last_verified_at = ?, current_revision_hash = ?,
+                    location_display = ?, city = ?, state = ?, country = ?, work_mode = ?,
+                    india_eligibility = ?, eligibility_wording = ?, permitted_countries_json = ?,
                     openings_count = ?, openings_wording = ?, openings_status = ?, openings_conflict = ?,
                     posted_at = ?, date_quality = ?, apply_url = ?, direct_apply_available = ?,
                     salary_text = COALESCE(salary_text, ?), salary_min = COALESCE(salary_min, ?),
@@ -230,6 +233,8 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
                 """,
                 (
                     now, now, rev_hash if desc_changed else existing["current_revision_hash"],
+                    payload["location_display"], payload["city"], payload["state"], payload["country"], payload["work_mode"],
+                    payload["india_eligibility"], payload["eligibility_wording"], json.dumps(payload["permitted_countries"]),
                     new_openings_count, new_openings_wording, new_openings_status, conflict,
                     posted_at, date_quality, apply_url, direct_apply,
                     payload["salary_text"], payload["salary_min"], payload["salary_max"],
@@ -237,6 +242,8 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
                     payload["inr_annual_min"], payload["inr_annual_max"], vid,
                 ),
             )
+
+        item_ids.append(vid)
 
         # Record source link & observation
         src_url = payload["source_url"] or payload["apply_url"] or f"urn:source:{payload['source_id']}:{vid}"
@@ -300,4 +307,5 @@ def ingest_raw_items(conn: sqlite3.Connection, raw_items: list[dict[str, Any]]) 
         "duplicate": duplicate,
         "added_ids": added_ids,
         "changed_ids": changed_ids,
+        "item_ids": item_ids,
     }

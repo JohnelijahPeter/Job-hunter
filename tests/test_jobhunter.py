@@ -445,6 +445,41 @@ class JobHunterAcceptanceTests(unittest.TestCase):
         self.assertTrue(any("Board cloudflare" in (ev[1].get("scheduler", {}).get("current_source") or "") for ev in seen_events))
         self.assertTrue(any("Started automatic job search" in entry["message"] for entry in final_status["activity_log"]))
 
+        # Regression checks: German 'ist' != IST timezone, Indiana != India, and config_json support
+        from jobhunter.collectors import _is_india_or_remote_loc
+        from jobhunter.extractor import parse_india_eligibility
+
+        elig_de, _, _, _, _, _, _ = parse_india_eligibility("Munich, Germany", "Das ist eine Position in Deutschland.", "")
+        self.assertEqual(elig_de, "unclear")
+        elig_ist, _, _, _, _, _, _ = parse_india_eligibility("Remote", "Work overlap with IST timezone required.", "")
+        self.assertEqual(elig_ist, "india_remote")
+        self.assertFalse(_is_india_or_remote_loc("Indianapolis, Indiana"))
+        self.assertTrue(_is_india_or_remote_loc("Bengaluru, India"))
+
+        # Verify standalone Python server serves JS/CSS with strict MIME types and reports app_dir
+        from jobhunter.config import get_web_dir
+
+        srv = create_server("127.0.0.1", 0)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/ping", timeout=3) as resp:
+                ping_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(ping_data.get("ok"))
+                self.assertTrue(bool(ping_data.get("app_dir")))
+            assets_dir = get_web_dir() / "assets"
+            js_files = list(assets_dir.glob("*.js")) if assets_dir.is_dir() else []
+            self.assertTrue(len(js_files) >= 1, f"Expected built JS bundle in {assets_dir}")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/assets/{js_files[0].name}", timeout=3) as resp:
+                self.assertIn("javascript", resp.headers.get("Content-Type", "").lower())
+            with self.assertRaises(urllib.error.HTTPError) as nf_ctx:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/assets/nonexistent.js", timeout=3)
+            self.assertEqual(nf_ctx.exception.code, 404)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

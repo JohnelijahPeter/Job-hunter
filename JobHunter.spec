@@ -5,6 +5,8 @@ ROOT = Path(SPECPATH)
 WEB_DIR = ROOT / "web"
 if not WEB_DIR.is_dir():
     WEB_DIR = ROOT / "dist"
+if not WEB_DIR.is_dir():
+    WEB_DIR = ROOT / "jobhunter" / "web"
 
 datas = []
 if WEB_DIR.is_dir():

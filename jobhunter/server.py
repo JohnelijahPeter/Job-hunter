@@ -19,7 +19,7 @@ from typing import Any
 
 from jobhunter.classifier import check_role_collision, reclassify_all_vacancies
 from jobhunter.collectors import collect_from_source, is_public_destination
-from jobhunter.config import DEFAULT_HOST, DEFAULT_PORT, ROLE_CATEGORIES, get_logs_dir, get_web_dir
+from jobhunter.config import DEFAULT_HOST, DEFAULT_PORT, ROLE_CATEGORIES, get_base_resource_dir, get_logs_dir, get_web_dir
 from jobhunter.db import (
     create_backup,
     db_transaction,
@@ -50,6 +50,24 @@ from jobhunter.search import format_age_ist, format_ist_display, search_vacancie
 from jobhunter.windows_integration import open_logs_folder, set_windows_startup
 
 CSRF_TOKEN = os.environ.get("JOBHUNTER_CSRF_TOKEN") or secrets.token_urlsafe(32)
+
+_WEB_MIME_TYPES: dict[str, str] = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".txt": "text/plain; charset=utf-8",
+}
 
 
 def _load_settings(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -177,12 +195,18 @@ class JobHunterHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.FORBIDDEN, {"error": "Path traversal rejected."})
             return
         if not candidate.is_file():
+            ext = Path(rel).suffix.lower()
+            if rel.startswith("assets/") or ext in _WEB_MIME_TYPES:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Static asset not found: {rel}"})
+                return
             candidate = (web_dir / "index.html").resolve()
         if not candidate.is_file():
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "UI index.html missing."})
             return
 
-        ctype, _ = mimetypes.guess_type(str(candidate))
+        ctype = _WEB_MIME_TYPES.get(candidate.suffix.lower())
+        if not ctype:
+            ctype, _ = mimetypes.guess_type(str(candidate))
         data = candidate.read_bytes()
         self._send_bytes(HTTPStatus.OK, ctype or "application/octet-stream", data)
 
@@ -192,7 +216,15 @@ class JobHunterHandler(BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path == "/api/ping":
-            self._send_json(HTTPStatus.OK, {"ok": True, "app": "JobHunter", "csrf_token": CSRF_TOKEN})
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "app": "JobHunter",
+                    "csrf_token": CSRF_TOKEN,
+                    "app_dir": str(get_base_resource_dir().resolve()),
+                },
+            )
             return
 
         if path == "/api/stream":

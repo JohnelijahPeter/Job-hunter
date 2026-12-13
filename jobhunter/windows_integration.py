@@ -12,14 +12,15 @@ import webbrowser
 from pathlib import Path
 from typing import Callable
 
-from jobhunter.config import APP_NAME, get_lock_path, get_logs_dir, is_windows
+from jobhunter.config import APP_NAME, get_base_resource_dir, get_lock_path, get_logs_dir, is_windows
 
 
 def check_existing_instance() -> str | None:
-    """If another JobHunter instance is alive on loopback, return its base URL."""
+    """If another JobHunter instance from the same installation is alive on loopback, return its base URL."""
     lock_path = get_lock_path()
     if not lock_path.exists():
         return None
+    current_dir = str(get_base_resource_dir().resolve())
     try:
         data = json.loads(lock_path.read_text(encoding="utf-8"))
         url = str(data.get("url") or "")
@@ -27,6 +28,10 @@ def check_existing_instance() -> str | None:
             return None
         with urllib.request.urlopen(f"{url}/api/ping", timeout=1.5) as resp:
             if resp.status == 200:
+                info = json.loads(resp.read().decode("utf-8"))
+                running_dir = str(info.get("app_dir") or data.get("app_dir") or "")
+                if running_dir and running_dir != current_dir:
+                    return None
                 return url
     except Exception:
         return None
@@ -35,7 +40,10 @@ def check_existing_instance() -> str | None:
 
 def write_instance_lock(url: str) -> None:
     lock_path = get_lock_path()
-    lock_path.write_text(json.dumps({"pid": os.getpid(), "url": url}), encoding="utf-8")
+    lock_path.write_text(
+        json.dumps({"pid": os.getpid(), "url": url, "app_dir": str(get_base_resource_dir().resolve())}),
+        encoding="utf-8",
+    )
 
 
 def clear_instance_lock() -> None:

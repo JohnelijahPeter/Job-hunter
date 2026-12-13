@@ -52,33 +52,47 @@ exit /b 0
 
 :try_source_python
 set "JH_DIR=%BASE_DIR%"
-where pythonw >nul 2>&1
-if "%ERRORLEVEL%"=="0" (
-    set "JH_PY=pythonw"
-    goto :launch_python
+
+for /f "delims=" %%P in ('where pythonw 2^>nul') do (
+    if exist "%%~dpPpython.exe" (
+        "%%~dpPpython.exe" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+    ) else (
+        start "" /wait /b "%%P" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+    )
+    if not errorlevel 1 (
+        set "JH_PY=%%P"
+        goto :launch_python
+    )
 )
-where python >nul 2>&1
-if "%ERRORLEVEL%"=="0" (
-    set "JH_PY=python"
-    goto :launch_python
+
+for /f "delims=" %%P in ('where python 2^>nul') do (
+    "%%P" -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+    if not errorlevel 1 (
+        set "JH_PY=%%P"
+        goto :launch_python
+    )
 )
+
 where py >nul 2>&1
 if "%ERRORLEVEL%"=="0" (
-    set "JH_PY=py"
-    goto :launch_py_launcher
+    py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
+    if not errorlevel 1 (
+        set "JH_PY=py"
+        goto :launch_py_launcher
+    )
 )
 
 echo.
-echo [Job Hunter] You extracted the source code folder, which does not include the built JobHunter.exe yet.
+echo [Job Hunter] Could not find Python 3.10+ or the compiled JobHunter.exe.
 echo Either:
 echo   1. Download the compiled JobHunter-Windows-x64.zip release (no Python required), OR
-echo   2. Install Python 3.11+ and Node.js, then double-click Build-Windows.bat to build JobHunter.exe.
+echo   2. Install Python 3.11+ (python.org), then double-click Start.bat (or Build-Windows.bat).
 echo.
 pause
 exit /b 2
 
 :launch_python
-powershell -NoProfile -WindowStyle Hidden -Command "try { $p = Start-Process -FilePath $env:JH_PY -ArgumentList '-m','jobhunter' -WorkingDirectory $env:JH_DIR -WindowStyle Hidden -PassThru; Start-Sleep -Milliseconds 900; if ($p.HasExited -and $p.ExitCode -ne 0) { exit $p.ExitCode } } catch { exit 1 }"
+powershell -NoProfile -WindowStyle Hidden -Command "try { $p = Start-Process -FilePath $env:JH_PY -ArgumentList '-X','utf8','-m','jobhunter' -WorkingDirectory $env:JH_DIR -WindowStyle Hidden -PassThru; Start-Sleep -Milliseconds 1200; if ($p.HasExited -and $p.ExitCode -ne 0) { exit $p.ExitCode } } catch { exit 1 }"
 set "LAUNCH_RC=%ERRORLEVEL%"
 if not "%LAUNCH_RC%"=="0" (
     echo.
@@ -91,7 +105,7 @@ if not "%LAUNCH_RC%"=="0" (
 exit /b 0
 
 :launch_py_launcher
-powershell -NoProfile -WindowStyle Hidden -Command "try { $p = Start-Process -FilePath 'py' -ArgumentList '-3','-m','jobhunter' -WorkingDirectory $env:JH_DIR -WindowStyle Hidden -PassThru; Start-Sleep -Milliseconds 900; if ($p.HasExited -and $p.ExitCode -ne 0) { exit $p.ExitCode } } catch { exit 1 }"
+powershell -NoProfile -WindowStyle Hidden -Command "try { $p = Start-Process -FilePath 'py' -ArgumentList '-3','-X','utf8','-m','jobhunter' -WorkingDirectory $env:JH_DIR -WindowStyle Hidden -PassThru; Start-Sleep -Milliseconds 1200; if ($p.HasExited -and $p.ExitCode -ne 0) { exit $p.ExitCode } } catch { exit 1 }"
 set "LAUNCH_RC=%ERRORLEVEL%"
 if not "%LAUNCH_RC%"=="0" (
     echo.
