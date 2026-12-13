@@ -5,13 +5,19 @@ set "ROOT_DIR=%~dp0"
 cd /d "%ROOT_DIR%"
 
 echo [1/4] Building local web UI bundle...
-call npm ci
+if exist "package-lock.json" (
+    call npm ci
+) else (
+    call npm install
+)
 if errorlevel 1 exit /b %errorlevel%
 call npm run build
 if errorlevel 1 exit /b %errorlevel%
 
 if exist "%ROOT_DIR%web" rmdir /s /q "%ROOT_DIR%web"
 xcopy /E /I /Y "%ROOT_DIR%dist" "%ROOT_DIR%web" >nul
+if exist "%ROOT_DIR%jobhunter\web" rmdir /s /q "%ROOT_DIR%jobhunter\web"
+xcopy /E /I /Y "%ROOT_DIR%dist" "%ROOT_DIR%jobhunter\web" >nul
 
 echo [2/4] Setting up Python 3.11+ build environment...
 if not exist ".venv-win" (

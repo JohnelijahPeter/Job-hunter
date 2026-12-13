@@ -1,0 +1,32 @@
+name: Build Job Hunter Windows x64
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Build and verify Windows package
+        run: cmd /c Build-Windows.bat
+
+      - name: Upload JobHunter-Windows-x64.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JobHunter-Windows-x64
+          path: JobHunter-Windows-x64.zip
