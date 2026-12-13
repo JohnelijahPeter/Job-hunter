@@ -51,6 +51,7 @@ interface JobsViewProps {
   onSearchSelected: () => void;
   onSaveView: (name: string, isAllEnabled: boolean) => void;
   onApplyView: (view: SavedView) => void;
+  onOpenLiveSearch?: () => void;
 }
 
 const ELIGIBILITY_OPTIONS = [
@@ -86,6 +87,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   onSearchSelected,
   onSaveView,
   onApplyView,
+  onOpenLiveSearch,
 }) => {
   const [rolesExpanded, setRolesExpanded] = useState(false);
   const [roleSearch, setRoleSearch] = useState('');
@@ -252,15 +254,35 @@ export const JobsView: React.FC<JobsViewProps> = ({
               </span>
             )}
           </div>
-          {pendingBatchNotice && (
-            <button
-              type="button"
-              onClick={onApplyBatchUpdates}
-              className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium shrink-0"
+          <div className="flex items-center gap-2 shrink-0">
+            {onOpenLiveSearch && (
+              <button
+                type="button"
+                onClick={onOpenLiveSearch}
+                className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium whitespace-nowrap"
+              >
+                View live progress
+              </button>
+            )}
+            <a
+              href="?tab=live-search"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium whitespace-nowrap"
             >
-              Dashboard updated · Jump to top
-            </button>
-          )}
+              <ExternalLink className="w-3 h-3" />
+              <span>Separate tab</span>
+            </a>
+            {pendingBatchNotice && (
+              <button
+                type="button"
+                onClick={onApplyBatchUpdates}
+                className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-700 text-white font-medium shrink-0"
+              >
+                Dashboard updated · Jump to top
+              </button>
+            )}
+          </div>
         </div>
       )}
 

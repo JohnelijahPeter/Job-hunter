@@ -370,79 +370,98 @@ def parse_salary(text: str) -> dict[str, Any]:
             "inr_annual_max": None,
         }
 
+    def _safe_float(val: str | None) -> float | None:
+        if not val:
+            return None
+        cleaned = val.replace(",", "").strip()
+        if not cleaned or not any(ch.isdigit() for ch in cleaned):
+            return None
+        try:
+            return float(cleaned)
+        except ValueError:
+            return None
+
     # Check LPA / Lakhs INR pattern (e.g. 18 - 25 LPA, ₹18-24 Lakhs)
     lpa = re.search(
-        r"(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d+)?)\s*(?:[-–to]+\s*(\d+(?:\.\d+)?))?\s*(?:lpa|lakhs?\s*(?:per\s*annum|pa|/yr)?)",
+        r"(?:₹|\brs\.?|\binr)?\s*(\d+(?:\.\d+)?)\s*(?:[-–to]+\s*(\d+(?:\.\d+)?))?\s*(?:lpa|lakhs?\s*(?:per\s*annum|pa|/yr)?)\b",
         raw,
         re.IGNORECASE,
     )
     if lpa:
-        smin = float(lpa.group(1)) * 100_000
-        smax = float(lpa.group(2)) * 100_000 if lpa.group(2) else smin
-        return {
-            "salary_text": lpa.group(0).strip(),
-            "salary_min": smin,
-            "salary_max": smax,
-            "salary_currency": "INR",
-            "salary_period": "annual",
-            "inr_annual_min": smin,
-            "inr_annual_max": smax,
-        }
+        f1 = _safe_float(lpa.group(1))
+        if f1 is not None:
+            f2 = _safe_float(lpa.group(2))
+            smin = f1 * 100_000
+            smax = (f2 if f2 is not None else f1) * 100_000
+            return {
+                "salary_text": lpa.group(0).strip(),
+                "salary_min": smin,
+                "salary_max": smax,
+                "salary_currency": "INR",
+                "salary_period": "annual",
+                "inr_annual_min": smin,
+                "inr_annual_max": smax,
+            }
 
     # Check explicit INR / ₹ amounts
     inr = re.search(
-        r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d+)?)\s*(?:[-–to]+\s*(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d+)?))?\s*(?:per\s*(month|annum|year)|/\s*(mo|month|yr|year))?",
+        r"(?:₹|\brs\.?|\binr)\s*(\d[\d,]*(?:\.\d+)?)\s*(?:[-–to]+\s*(?:₹|\brs\.?|\binr)?\s*(\d[\d,]*(?:\.\d+)?))?\s*(?:per\s*(month|annum|year)|/\s*(mo|month|yr|year))?",
         raw,
         re.IGNORECASE,
     )
     if inr:
-        v1 = float(inr.group(1).replace(",", ""))
-        v2 = float(inr.group(2).replace(",", "")) if inr.group(2) else v1
-        unit = (inr.group(3) or inr.group(4) or "year").lower()
-        period = "monthly" if unit.startswith("mo") else "annual"
-        mult = 12.0 if period == "monthly" else 1.0
-        return {
-            "salary_text": inr.group(0).strip(),
-            "salary_min": v1,
-            "salary_max": v2,
-            "salary_currency": "INR",
-            "salary_period": period,
-            "inr_annual_min": v1 * mult,
-            "inr_annual_max": v2 * mult,
-        }
+        v1 = _safe_float(inr.group(1))
+        if v1 is not None:
+            v2_raw = _safe_float(inr.group(2))
+            v2 = v2_raw if v2_raw is not None else v1
+            unit = (inr.group(3) or inr.group(4) or "year").lower()
+            period = "monthly" if unit.startswith("mo") else "annual"
+            mult = 12.0 if period == "monthly" else 1.0
+            return {
+                "salary_text": inr.group(0).strip(),
+                "salary_min": v1,
+                "salary_max": v2,
+                "salary_currency": "INR",
+                "salary_period": period,
+                "inr_annual_min": v1 * mult,
+                "inr_annual_max": v2 * mult,
+            }
 
     # Check USD / EUR / GBP amounts (no guessed FX conversion to INR)
     fx = re.search(
-        r"(USD|\$|EUR|€|GBP|£)\s*([\d,]+(?:\.\d+)?)(k)?\s*(?:[-–to]+\s*(?:USD|\$|EUR|€|GBP|£)?\s*([\d,]+(?:\.\d+)?)(k)?)?\s*(?:per\s*(hour|month|year|annum)|/\s*(hr|hour|mo|month|yr|year))?",
+        r"(\bUSD|\$|\bEUR|€|\bGBP|£)\s*(\d[\d,]*(?:\.\d+)?)(k)?\s*(?:[-–to]+\s*(?:\bUSD|\$|\bEUR|€|\bGBP|£)?\s*(\d[\d,]*(?:\.\d+)?)(k)?)?\s*(?:per\s*(hour|month|year|annum)|/\s*(hr|hour|mo|month|yr|year))?",
         raw,
         re.IGNORECASE,
     )
     if fx:
         sym = fx.group(1).upper()
         cur = "USD" if sym in ("$", "USD") else ("EUR" if sym in ("€", "EUR") else "GBP")
-        v1 = float(fx.group(2).replace(",", "")) * (1000.0 if fx.group(3) else 1.0)
-        if fx.group(4):
-            v2 = float(fx.group(4).replace(",", "")) * (1000.0 if fx.group(5) or (fx.group(3) and float(fx.group(4).replace(",", "")) < 1000) else 1.0)
-        else:
-            v2 = v1
-        unit = (fx.group(6) or fx.group(7) or "").lower()
-        if unit.startswith(("hr", "hour")):
-            period = "hourly"
-        elif unit.startswith("mo"):
-            period = "monthly"
-        elif unit.startswith(("yr", "year", "annum")) or v1 >= 15000:
-            period = "annual"
-        else:
-            period = "annual"
-        return {
-            "salary_text": fx.group(0).strip(),
-            "salary_min": v1,
-            "salary_max": v2,
-            "salary_currency": cur,
-            "salary_period": period,
-            "inr_annual_min": None,
-            "inr_annual_max": None,
-        }
+        base1 = _safe_float(fx.group(2))
+        if base1 is not None:
+            v1 = base1 * (1000.0 if fx.group(3) else 1.0)
+            base2 = _safe_float(fx.group(4))
+            if base2 is not None:
+                v2 = base2 * (1000.0 if fx.group(5) or (fx.group(3) and base2 < 1000) else 1.0)
+            else:
+                v2 = v1
+            unit = (fx.group(6) or fx.group(7) or "").lower()
+            if unit.startswith(("hr", "hour")):
+                period = "hourly"
+            elif unit.startswith("mo"):
+                period = "monthly"
+            elif unit.startswith(("yr", "year", "annum")) or v1 >= 15000:
+                period = "annual"
+            else:
+                period = "annual"
+            return {
+                "salary_text": fx.group(0).strip(),
+                "salary_min": v1,
+                "salary_max": v2,
+                "salary_currency": cur,
+                "salary_period": period,
+                "inr_annual_min": None,
+                "inr_annual_max": None,
+            }
 
     return {
         "salary_text": None,

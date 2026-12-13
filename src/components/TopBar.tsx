@@ -14,6 +14,7 @@ interface TopBarProps {
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string }> = [
   { id: 'jobs', label: 'Jobs' },
+  { id: 'live-search', label: 'Live Search' },
   { id: 'insights', label: 'Insights' },
   { id: 'shortlist', label: 'Shortlist' },
   { id: 'applications', label: 'Applications' },
@@ -73,7 +74,12 @@ export const TopBar: React.FC<TopBarProps> = ({
                   : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
               }`}
             >
-              {item.label}
+              <span className="inline-flex items-center gap-1.5">
+                {item.id === 'live-search' && scheduler.active && (
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                )}
+                <span>{item.label}</span>
+              </span>
               {active && (
                 <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-blue-600 dark:bg-blue-500" />
               )}

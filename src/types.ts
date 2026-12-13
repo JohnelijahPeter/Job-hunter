@@ -2,6 +2,7 @@ export type ThemeMode = 'dark' | 'light' | 'system';
 
 export type NavTab =
   | 'jobs'
+  | 'live-search'
   | 'insights'
   | 'shortlist'
   | 'applications'
@@ -32,9 +33,37 @@ export interface SavedView {
   sort_dir: string;
 }
 
+export interface SourceProgressItem {
+  id: string;
+  name: string;
+  adapter_type: string;
+  base_url: string;
+  status: string;
+  current_detail: string;
+  step_done: number;
+  step_total: number;
+  added: number;
+  changed: number;
+  duplicate: number;
+  found: number;
+  error: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface ActivityLogEntry {
+  ts: string;
+  source: string;
+  message: string;
+  kind: string;
+}
+
 export interface SchedulerStatus {
   active: boolean;
   run_id: string | null;
+  trigger_type?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
   current_source: string | null;
   completed_sources: number;
   total_sources: number;
@@ -44,6 +73,10 @@ export interface SchedulerStatus {
   stale: boolean;
   paused: boolean;
   batch_version: number;
+  active_roles?: string[];
+  search_keywords?: string[];
+  source_progress?: SourceProgressItem[];
+  activity_log?: ActivityLogEntry[];
   recent_discoveries?: Array<{
     id?: string | null;
     title: string;

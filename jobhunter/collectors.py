@@ -177,10 +177,11 @@ def collect_from_source(
     timeout: float = 12.0,
     on_batch: Callable[[list[dict[str, Any]], str | None], None] | None = None,
     cancel_event: threading.Event | None = None,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> dict[str, Any]:
     """
     Execute a public collection for a configured source.
-    Streams parsed items via `on_batch(batch_items, sub_label)` as boards/pages complete.
+    Streams parsed items via `on_batch(batch_items, sub_label)` and stage updates via `on_progress(detail, done, total)`.
     Returns {status: 'ok'|'zero'|'blocked'|'error'|'parser_warning', http_status, items: [...], error, parser_warning, robots_status, streamed: bool}.
     """
     adapter = source.get("adapter_type", "custom_html")
@@ -202,12 +203,23 @@ def collect_from_source(
     if role_keywords:
         kw_seeds = list(set(kw_seeds + [k.lower() for k in role_keywords if k]))
 
+    host_label = urllib.parse.urlparse(base_url).netloc or base_url
+
+    def _prog(detail: str, done: int = 0, total: int = 1) -> None:
+        if on_progress:
+            try:
+                on_progress(detail, done, total)
+            except Exception:
+                pass
+
     try:
         if adapter == "remoteok":
+            _prog(f"Fetching {host_label} feed...", 0, 1)
             status, _, body = fetch_url(base_url, timeout=timeout, respect_robots=False)
             data = json.loads(body)
             if not isinstance(data, list):
                 return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected RemoteOK payload shape", "robots_status": "allowed", "streamed": False}
+            _prog(f"Filtering matching roles from {host_label}...", 1, 1)
             for row in data:
                 if cancel_event and cancel_event.is_set():
                     break
@@ -239,11 +251,13 @@ def collect_from_source(
             return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "remotive":
+            _prog(f"Fetching {host_label} API...", 0, 1)
             status, _, body = fetch_url(base_url, timeout=timeout, respect_robots=False)
             data = json.loads(body)
             jobs = data.get("jobs") if isinstance(data, dict) else None
             if not isinstance(jobs, list):
                 return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected Remotive payload", "robots_status": "allowed", "streamed": False}
+            _prog(f"Filtering {min(len(jobs), 180)} Remotive jobs...", 1, 1)
             for row in jobs[:180]:
                 if cancel_event and cancel_event.is_set():
                     break
@@ -273,11 +287,13 @@ def collect_from_source(
             return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "arbeitnow":
+            _prog(f"Fetching {host_label} API...", 0, 1)
             status, _, body = fetch_url(base_url, timeout=timeout, respect_robots=False)
             data = json.loads(body)
             jobs = data.get("data") if isinstance(data, dict) else None
             if not isinstance(jobs, list):
                 return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "Unexpected Arbeitnow payload", "robots_status": "allowed", "streamed": False}
+            _prog(f"Filtering {min(len(jobs), 120)} Arbeitnow jobs...", 1, 1)
             for row in jobs[:120]:
                 if cancel_event and cancel_event.is_set():
                     break
@@ -305,8 +321,10 @@ def collect_from_source(
             return {"status": "ok" if items else "zero", "http_status": status, "items": items, "robots_status": "allowed", "streamed": streamed}
 
         if adapter == "weworkremotely":
+            _prog(f"Fetching {host_label} RSS...", 0, 1)
             status, _, body = fetch_url(base_url, timeout=timeout, respect_robots=True)
             root = ET.fromstring(body)
+            _prog(f"Parsing RSS items from {host_label}...", 1, 1)
             for item in root.findall("./channel/item")[:100]:
                 if cancel_event and cancel_event.is_set():
                     break
@@ -344,9 +362,12 @@ def collect_from_source(
             any_ok = False
             last_status = 200
             streamed = bool(on_batch)
-            for slug in boards:
+            total_boards = max(1, len(boards))
+            for idx, slug in enumerate(boards, start=1):
                 if cancel_event and cancel_event.is_set():
                     break
+                board_name = slug.replace("-", " ").title()
+                _prog(f"Querying {board_name} ({idx}/{len(boards)})", idx - 1, total_boards)
                 url = f"{base_url.rstrip('/')}/{slug}/jobs?content=true"
                 try:
                     st, _, body = fetch_url(url, timeout=timeout, respect_robots=False)
@@ -368,17 +389,19 @@ def collect_from_source(
                             "direct_apply_available": True,
                             "requisition_id": str(job.get("id") or ""),
                             "title": title,
-                            "employer": slug.replace("-", " ").title(),
+                            "employer": board_name,
                             "location": loc,
                             "posted_at": str(job.get("updated_at") or ""),
                             "raw_html": str(job.get("content") or ""),
                         })
+                    _prog(f"Checked {board_name}: {len(board_items)} matches", idx, total_boards)
                     if board_items:
                         items.extend(board_items)
                         if on_batch:
-                            on_batch(board_items, f"{source.get('name')} · {slug.replace('-', ' ').title()}")
+                            on_batch(board_items, f"{source.get('name')} · {board_name}")
                 except Exception as exc:
                     warnings.append(f"{slug}: {exc}")
+                    _prog(f"{board_name} error", idx, total_boards)
             if not any_ok and warnings:
                 return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed", "streamed": streamed}
             return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed", "streamed": streamed}
@@ -388,9 +411,12 @@ def collect_from_source(
             any_ok = False
             last_status = 200
             streamed = bool(on_batch)
-            for slug in boards:
+            total_boards = max(1, len(boards))
+            for idx, slug in enumerate(boards, start=1):
                 if cancel_event and cancel_event.is_set():
                     break
+                board_name = slug.replace("-", " ").title()
+                _prog(f"Querying {board_name} ({idx}/{len(boards)})", idx - 1, total_boards)
                 url = f"{base_url.rstrip('/')}/{slug}?mode=json"
                 try:
                     st, _, body = fetch_url(url, timeout=timeout, respect_robots=False)
@@ -398,6 +424,7 @@ def collect_from_source(
                     any_ok = True
                     postings = json.loads(body)
                     if not isinstance(postings, list):
+                        _prog(f"Checked {board_name}: 0 matches", idx, total_boards)
                         continue
                     board_items: list[dict[str, Any]] = []
                     for job in postings:
@@ -415,7 +442,7 @@ def collect_from_source(
                             "direct_apply_available": bool(job.get("applyUrl")),
                             "requisition_id": str(job.get("id") or ""),
                             "title": title,
-                            "employer": slug.replace("-", " ").title(),
+                            "employer": board_name,
                             "location": loc,
                             "work_mode": str(job.get("workplaceType") or ""),
                             "department": str(cats.get("department") or "Not published"),
@@ -423,12 +450,14 @@ def collect_from_source(
                             "posted_at": str(job.get("createdAt") or ""),
                             "raw_html": str(job.get("description") or "") + "\n" + "\n".join(str(l.get("content") or "") for l in (job.get("lists") or [])),
                         })
+                    _prog(f"Checked {board_name}: {len(board_items)} matches", idx, total_boards)
                     if board_items:
                         items.extend(board_items)
                         if on_batch:
-                            on_batch(board_items, f"{source.get('name')} · {slug.replace('-', ' ').title()}")
+                            on_batch(board_items, f"{source.get('name')} · {board_name}")
                 except Exception as exc:
                     warnings.append(f"{slug}: {exc}")
+                    _prog(f"{board_name} error", idx, total_boards)
             if not any_ok and warnings:
                 return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed", "streamed": streamed}
             return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed", "streamed": streamed}
@@ -438,9 +467,12 @@ def collect_from_source(
             any_ok = False
             last_status = 200
             streamed = bool(on_batch)
-            for slug in boards:
+            total_boards = max(1, len(boards))
+            for idx, slug in enumerate(boards, start=1):
                 if cancel_event and cancel_event.is_set():
                     break
+                board_name = slug.replace("-", " ").title()
+                _prog(f"Querying {board_name} ({idx}/{len(boards)})", idx - 1, total_boards)
                 url = f"{base_url.rstrip('/')}/{slug}"
                 try:
                     st, _, body = fetch_url(url, timeout=timeout, respect_robots=False)
@@ -462,7 +494,7 @@ def collect_from_source(
                             "direct_apply_available": True,
                             "requisition_id": str(job.get("id") or ""),
                             "title": title,
-                            "employer": slug.replace("-", " ").title(),
+                            "employer": board_name,
                             "location": loc,
                             "work_mode": "remote" if job.get("isRemote") else "",
                             "department": str(job.get("department") or "Not published"),
@@ -470,17 +502,20 @@ def collect_from_source(
                             "posted_at": str(job.get("publishedAt") or ""),
                             "raw_html": str(job.get("descriptionHtml") or job.get("descriptionPlain") or ""),
                         })
+                    _prog(f"Checked {board_name}: {len(board_items)} matches", idx, total_boards)
                     if board_items:
                         items.extend(board_items)
                         if on_batch:
-                            on_batch(board_items, f"{source.get('name')} · {slug.replace('-', ' ').title()}")
+                            on_batch(board_items, f"{source.get('name')} · {board_name}")
                 except Exception as exc:
                     warnings.append(f"{slug}: {exc}")
+                    _prog(f"{board_name} error", idx, total_boards)
             if not any_ok and warnings:
                 return {"status": "error", "http_status": 0, "items": [], "error": "; ".join(warnings[:3]), "robots_status": "allowed", "streamed": streamed}
             return {"status": "ok" if items else "zero", "http_status": last_status, "items": items, "parser_warning": "; ".join(warnings) if warnings else None, "robots_status": "allowed", "streamed": streamed}
 
         # Generic custom public HTML career page + JSON-LD + relative link discovery
+        _prog(f"Fetching career page {host_label}...", 0, 1)
         status, final_url, body = fetch_url(base_url, timeout=timeout, respect_robots=True)
         text, json_lds, links = strip_html_to_text(body)
         if json_lds:
@@ -515,9 +550,11 @@ def collect_from_source(
             return {"status": "parser_warning", "http_status": status, "items": [], "parser_warning": "No JobPosting JSON-LD or recognizable job links found.", "robots_status": "allowed", "streamed": False}
 
         streamed = bool(on_batch)
-        for durl in detail_urls[:8]:
+        target_details = detail_urls[:8]
+        for idx, durl in enumerate(target_details, start=1):
             if cancel_event and cancel_event.is_set():
                 break
+            _prog(f"Checking job page {idx}/{len(target_details)} on {host_label}", idx - 1, max(1, len(target_details)))
             try:
                 dst, dfinal, dbody = fetch_url(durl, timeout=timeout, respect_robots=True)
                 dtext, d_lds, _ = strip_html_to_text(dbody)
@@ -547,6 +584,7 @@ def collect_from_source(
                     items.append(parsed_item)
                     if on_batch:
                         on_batch([parsed_item], source.get("name"))
+                _prog(f"Checked job page {idx}/{len(target_details)}", idx, max(1, len(target_details)))
             except Exception:
                 continue
 

@@ -5,6 +5,7 @@ import { ApplicationsView } from './components/ApplicationsView';
 import { InsightsView } from './components/InsightsView';
 import { JobDrawer } from './components/JobDrawer';
 import { JobsView } from './components/JobsView';
+import { LiveSearchView } from './components/LiveSearchView';
 import { PromptModal } from './components/PromptModal';
 import { ResumeProfileView } from './components/ResumeProfileView';
 import { SettingsView } from './components/SettingsView';
@@ -73,9 +74,32 @@ function applyDocumentTheme(mode: ThemeMode): void {
   root.dataset.themePreference = mode;
 }
 
+const VALID_TABS: NavTab[] = [
+  'jobs',
+  'live-search',
+  'insights',
+  'shortlist',
+  'applications',
+  'resume',
+  'sources',
+  'settings',
+];
+
+function getInitialTabFromUrl(): NavTab {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('tab');
+    if (raw && VALID_TABS.includes(raw as NavTab)) {
+      return raw as NavTab;
+    }
+  } catch {
+    // Ignore URL parsing errors
+  }
+  return 'jobs';
+}
+
 export default function App() {
   const [bootstrapped, setBootstrapped] = useState(false);
-  const [activeTab, setActiveTab] = useState<NavTab>('jobs');
+  const [activeTab, setActiveTab] = useState<NavTab>(() => getInitialTabFromUrl());
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       const saved = localStorage.getItem('jobhunter_theme');
@@ -124,6 +148,7 @@ export default function App() {
   const lastBatchRef = useRef<number>(1);
   const filtersRef = useRef<SearchFilters>(DEFAULT_FILTERS);
   const fetchReqIdRef = useRef<number>(0);
+  const autoStartedRef = useRef<boolean>(false);
 
   const [roleModalMode, setRoleModalMode] = useState<'add' | 'manage' | null>(null);
   const [selectedVacancyId, setSelectedVacancyId] = useState<string | null>(null);
@@ -174,6 +199,27 @@ export default function App() {
       const enabledIds = loadedRoles.filter((r) => r.state === 'enabled').map((r) => r.id);
       setFilters((prev) => ({ ...prev, role_ids: enabledIds }));
       setBootstrapped(true);
+
+      // Automatically trigger a fresh search when the main application opens (unless paused or already searching)
+      const initialTab = getInitialTabFromUrl();
+      if (
+        !autoStartedRef.current &&
+        initialTab !== 'live-search' &&
+        boot.scheduler &&
+        !boot.scheduler.active &&
+        !boot.scheduler.paused
+      ) {
+        autoStartedRef.current = true;
+        void apiSend<{ scheduler?: SchedulerStatus }>('POST', '/api/refresh', {
+          role_ids: enabledIds,
+        })
+          .then((res) => {
+            if (res.scheduler) setScheduler(res.scheduler);
+          })
+          .catch(() => {
+            // Ignore background auto-start errors
+          });
+      }
     });
   }, []);
 
@@ -434,6 +480,21 @@ export default function App() {
             }}
             onSaveView={handleSaveView}
             onApplyView={handleApplyView}
+            onOpenLiveSearch={() => setActiveTab('live-search')}
+          />
+        )}
+
+        {activeTab === 'live-search' && (
+          <LiveSearchView
+            scheduler={scheduler}
+            roles={roles}
+            totalPostings={totalPostings}
+            onRefreshNow={handleRefreshNow}
+            onCancelRefresh={handleCancelRefresh}
+            onOpenJobs={(vid) => {
+              setActiveTab('jobs');
+              if (vid) setSelectedVacancyId(vid);
+            }}
           />
         )}
 

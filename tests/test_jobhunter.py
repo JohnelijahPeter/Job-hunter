@@ -380,6 +380,71 @@ class JobHunterAcceptanceTests(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_07_live_search_progression_telemetry(self) -> None:
+        from unittest.mock import patch
+        from jobhunter.scheduler import RefreshScheduler
+
+        # Isolate only one enabled source in the test DB for deterministic counts
+        with db_transaction() as conn:
+            conn.execute("UPDATE sources SET enabled = 0")
+            conn.execute(
+                """
+                INSERT INTO sources (id, name, adapter_type, base_url, enabled, cadence_minutes, config_json, is_fixture)
+                VALUES ('src-live-prog', 'Greenhouse Live Boards', 'greenhouse_multi', 'https://boards-api.greenhouse.io', 1, 30,
+                        '{"boards": ["cloudflare", "databricks"]}', 0)
+                """
+            )
+
+        sched = RefreshScheduler()
+        seen_events: list[tuple[str, dict]] = []
+        sub_q = sched.subscribe()
+
+        def fake_collect(source, role_keywords=None, timeout=12.0, on_batch=None, cancel_event=None, on_progress=None):
+            if on_progress:
+                on_progress("Board cloudflare (1/2)", 1, 2)
+                on_progress("Board databricks (2/2)", 2, 2)
+            item = {
+                "source_id": source["id"],
+                "source_url": "https://example.com/jobs/cloud-1",
+                "title": "Cloud Network Engineer",
+                "employer": "Cloudflare",
+                "location": "Remote - India",
+                "description_text": "Network automation and Terraform.",
+            }
+            if on_batch:
+                on_batch([item], "Greenhouse · cloudflare")
+            return {"status": "ok", "http_status": 200, "items": [item], "streamed": True}
+
+        with patch("jobhunter.scheduler.collect_from_source", side_effect=fake_collect):
+            run_id = sched.trigger_refresh(trigger_type="startup")
+            self.assertIsNotNone(run_id)
+            deadline = threading.Event()
+            for _ in range(80):
+                st = sched.get_status()
+                if not st["active"] and st["finished_at"]:
+                    break
+                deadline.wait(0.05)
+
+        while not sub_q.empty():
+            msg = sub_q.get_nowait()
+            seen_events.append((msg["event"], msg["data"]))
+
+        final_status = sched.get_status()
+        self.assertFalse(final_status["active"])
+        self.assertEqual(final_status["trigger_type"], "startup")
+        self.assertTrue(len(final_status["active_roles"]) >= 1)
+        self.assertTrue(len(final_status["search_keywords"]) >= 1)
+        self.assertEqual(final_status["completed_sources"], 1)
+        self.assertEqual(final_status["added"], 1)
+        self.assertEqual(len(final_status["source_progress"]), 1)
+        sp = final_status["source_progress"][0]
+        self.assertEqual(sp["name"], "Greenhouse Live Boards")
+        self.assertEqual(sp["status"], "ok")
+        self.assertEqual(sp["step_done"], 2)
+        self.assertEqual(sp["step_total"], 2)
+        self.assertTrue(any("Board cloudflare" in (ev[1].get("scheduler", {}).get("current_source") or "") for ev in seen_events))
+        self.assertTrue(any("Started automatic job search" in entry["message"] for entry in final_status["activity_log"]))
+
 
 if __name__ == "__main__":
     unittest.main()

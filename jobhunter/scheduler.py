@@ -33,6 +33,9 @@ class RefreshScheduler:
         self._current_progress: dict[str, Any] = {
             "active": False,
             "run_id": None,
+            "trigger_type": None,
+            "started_at": None,
+            "finished_at": None,
             "current_source": None,
             "completed_sources": 0,
             "total_sources": 0,
@@ -42,8 +45,33 @@ class RefreshScheduler:
             "stale": False,
             "paused": False,
             "batch_version": 1,
+            "active_roles": [],
+            "search_keywords": [],
+            "source_progress": [],
+            "activity_log": [],
             "recent_discoveries": [],
         }
+
+    def _snapshot_locked(self, paused: bool | None = None) -> dict[str, Any]:
+        snap = dict(self._current_progress)
+        snap["active_roles"] = list(self._current_progress.get("active_roles") or [])
+        snap["search_keywords"] = list(self._current_progress.get("search_keywords") or [])
+        snap["source_progress"] = [dict(s) for s in (self._current_progress.get("source_progress") or [])]
+        snap["activity_log"] = [dict(a) for a in (self._current_progress.get("activity_log") or [])]
+        snap["recent_discoveries"] = [dict(d) for d in (self._current_progress.get("recent_discoveries") or [])]
+        if paused is not None:
+            snap["paused"] = paused
+        return snap
+
+    def _append_log_locked(self, source: str, message: str, kind: str = "info") -> None:
+        log = list(self._current_progress.get("activity_log") or [])
+        log.insert(0, {
+            "ts": utc_now_iso(),
+            "source": source,
+            "message": message,
+            "kind": kind,
+        })
+        self._current_progress["activity_log"] = log[:60]
 
     def subscribe(self) -> queue.Queue[dict[str, Any]]:
         q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=128)
@@ -65,7 +93,6 @@ class RefreshScheduler:
             try:
                 q.put_nowait(msg)
             except queue.Full:
-                # Drop oldest event so fast streams never back up slow clients
                 try:
                     q.get_nowait()
                     q.put_nowait(msg)
@@ -100,23 +127,21 @@ class RefreshScheduler:
             )
         with self._lock:
             self._current_progress["paused"] = bool(paused)
-            snap = dict(self._current_progress)
+            snap = self._snapshot_locked()
         self._broadcast("status", {"scheduler": snap})
 
     def get_status(self) -> dict[str, Any]:
         paused = self.is_paused()
         with self._lock:
-            snap = dict(self._current_progress)
-            snap["recent_discoveries"] = list(self._current_progress.get("recent_discoveries") or [])
-            snap["paused"] = paused
-            return snap
+            return self._snapshot_locked(paused=paused)
 
     def cancel_current_run(self) -> bool:
         with self._lock:
             if not self._current_progress["active"]:
                 return False
             self._cancel_event.set()
-            snap = dict(self._current_progress)
+            self._append_log_locked("Scheduler", "Cancellation requested by user", "warn")
+            snap = self._snapshot_locked()
         self._broadcast("status", {"scheduler": snap})
         return True
 
@@ -140,13 +165,18 @@ class RefreshScheduler:
                         "employer": str(it.get("employer") or "Not published"),
                         "source": source_name or "",
                     })
-                discoveries = discoveries[:6]
+                discoveries = discoveries[:8]
             self._current_progress.update({
                 "batch_version": self._last_batch_version,
                 "recent_discoveries": discoveries,
             })
-            snap = dict(self._current_progress)
-            snap["recent_discoveries"] = list(discoveries)
+            if source_name:
+                self._append_log_locked(
+                    source_name,
+                    f"+{added} new, ~{changed} updated" if (added or changed) else "Updated job matches",
+                    "batch" if added else "info",
+                )
+            snap = self._snapshot_locked()
         self._broadcast("batch", {
             "batch_version": snap["batch_version"],
             "added": added,
@@ -161,20 +191,31 @@ class RefreshScheduler:
             if self._current_progress["active"]:
                 return self._running_run_id
             run_id = f"run-{uuid.uuid4().hex[:10]}"
+            now = utc_now_iso()
             self._running_run_id = run_id
             self._cancel_event.clear()
             self._current_progress.update({
                 "active": True,
                 "run_id": run_id,
-                "current_source": "Preparing sources...",
+                "trigger_type": trigger_type,
+                "started_at": now,
+                "finished_at": None,
+                "current_source": "Preparing sources & roles...",
                 "completed_sources": 0,
                 "total_sources": 0,
                 "added": 0,
                 "changed": 0,
                 "errors": 0,
+                "source_progress": [],
+                "activity_log": [{
+                    "ts": now,
+                    "source": "Scheduler",
+                    "message": f"Started automatic job search ({trigger_type})",
+                    "kind": "start",
+                }],
                 "recent_discoveries": [],
             })
-            snap = dict(self._current_progress)
+            snap = self._snapshot_locked()
 
         self._broadcast("status", {"scheduler": snap})
         t = threading.Thread(target=self._execute_run, args=(run_id, trigger_type, role_ids), daemon=True)
@@ -182,8 +223,8 @@ class RefreshScheduler:
         return run_id
 
     def _loop(self) -> None:
-        # Short initial delay so HTTP server binds immediately, then auto-start initial collection
-        time.sleep(1.0)
+        # Begin searching immediately on application startup without delaying the HTTP server bind
+        time.sleep(0.15)
         if not self._stop_event.is_set() and not self.is_paused():
             self.trigger_refresh(trigger_type="startup")
 
@@ -228,11 +269,15 @@ class RefreshScheduler:
         finally:
             conn.close()
 
+        role_names = [r["name"] for r in roles]
         role_keywords: list[str] = []
+        seen_kw: set[str] = set()
         for r in roles:
-            role_keywords.append(r["name"])
-            role_keywords.extend(json.loads(r.get("aliases_json") or "[]"))
-            role_keywords.extend(json.loads(r.get("required_cues_json") or "[]")[:3])
+            for kw in [r["name"], *json.loads(r.get("aliases_json") or "[]"), *json.loads(r.get("required_cues_json") or "[]")[:3]]:
+                clean_kw = str(kw).strip()
+                if clean_kw and clean_kw.lower() not in seen_kw:
+                    seen_kw.add(clean_kw.lower())
+                    role_keywords.append(clean_kw)
 
         with db_transaction() as conn:
             conn.execute(
@@ -243,13 +288,74 @@ class RefreshScheduler:
                 (run_id, trigger_type, started_at, len(sources)),
             )
 
+        initial_sources_state = []
+        for s in sources:
+            cfg = {}
+            try:
+                cfg = json.loads(s.get("config_json") or "{}")
+            except Exception:
+                cfg = {}
+            boards = cfg.get("boards") if isinstance(cfg, dict) else None
+            initial_sources_state.append({
+                "id": s["id"],
+                "name": s["name"],
+                "adapter_type": s["adapter_type"],
+                "base_url": s["base_url"],
+                "status": "queued",
+                "current_detail": "Queued",
+                "step_done": 0,
+                "step_total": len(boards) if isinstance(boards, list) and boards else 1,
+                "added": 0,
+                "changed": 0,
+                "duplicate": 0,
+                "found": 0,
+                "error": None,
+                "started_at": None,
+                "finished_at": None,
+            })
+
         with self._lock:
             self._current_progress["total_sources"] = len(sources)
-            snap = dict(self._current_progress)
+            self._current_progress["active_roles"] = role_names
+            self._current_progress["search_keywords"] = role_keywords[:36]
+            self._current_progress["source_progress"] = initial_sources_state
+            self._append_log_locked(
+                "Scheduler",
+                f"Searching {len(sources)} enabled sources for {len(role_names)} roles",
+                "start",
+            )
+            snap = self._snapshot_locked()
         self._broadcast("status", {"scheduler": snap})
 
         counters = {"added": 0, "changed": 0, "errors": 0, "completed": 0}
         source_streamed_counts: dict[str, int] = {s["id"]: 0 for s in sources}
+
+        def _update_source_entry(src_id: str, **patch: Any) -> dict[str, Any]:
+            with self._lock:
+                sp_list = self._current_progress.get("source_progress") or []
+                for entry in sp_list:
+                    if entry["id"] == src_id:
+                        entry.update(patch)
+                        break
+                return self._snapshot_locked()
+
+        def _on_source_progress(src: dict[str, Any], detail: str, done: int, total: int) -> None:
+            if self._cancel_event.is_set() or self._stop_event.is_set():
+                return
+            with self._lock:
+                sp_list = self._current_progress.get("source_progress") or []
+                for entry in sp_list:
+                    if entry["id"] == src["id"]:
+                        if entry["status"] == "queued":
+                            entry["status"] = "searching"
+                            entry["started_at"] = utc_now_iso()
+                        entry["current_detail"] = detail
+                        entry["step_done"] = done
+                        entry["step_total"] = max(1, total)
+                        break
+                self._current_progress["current_source"] = f"{src['name']} · {detail}"
+                snap_prog = self._snapshot_locked()
+            self._broadcast("status", {"scheduler": snap_prog})
 
         def _commit_and_broadcast(src: dict[str, Any], batch_items: list[dict[str, Any]], sub_label: str | None = None) -> None:
             if self._cancel_event.is_set() or self._stop_event.is_set() or not batch_items:
@@ -288,7 +394,20 @@ class RefreshScheduler:
                                 "employer": str(it.get("employer") or "Not published"),
                                 "source": sub_label or src["name"],
                             })
-                        discoveries = discoveries[:6]
+                        discoveries = discoveries[:8]
+
+                    sp_list = self._current_progress.get("source_progress") or []
+                    for entry in sp_list:
+                        if entry["id"] == src["id"]:
+                            if entry["status"] == "queued":
+                                entry["status"] = "searching"
+                                entry["started_at"] = utc_now_iso()
+                            entry["added"] += counts["added"]
+                            entry["changed"] += counts["changed"]
+                            entry["duplicate"] += counts["duplicate"]
+                            entry["found"] += len(batch_items)
+                            break
+
                     self._current_progress.update({
                         "current_source": sub_label or src["name"],
                         "added": counters["added"],
@@ -296,8 +415,13 @@ class RefreshScheduler:
                         "batch_version": self._last_batch_version,
                         "recent_discoveries": discoveries,
                     })
-                    snap_inner = dict(self._current_progress)
-                    snap_inner["recent_discoveries"] = list(discoveries)
+                    if counts["added"] > 0 or counts["changed"] > 0:
+                        self._append_log_locked(
+                            sub_label or src["name"],
+                            f"Found {len(batch_items)} jobs (+{counts['added']} new, ~{counts['changed']} updated)",
+                            "batch",
+                        )
+                    snap_inner = self._snapshot_locked()
 
                 if counts["added"] > 0 or counts["changed"] > 0 or len(batch_items) > 0:
                     self._broadcast("batch", {
@@ -316,16 +440,22 @@ class RefreshScheduler:
                 if self._cancel_event.is_set() or self._stop_event.is_set():
                     break
 
-                def _make_cb(bound_src: dict[str, Any]):
+                _update_source_entry(src["id"], status="searching", started_at=utc_now_iso(), current_detail="Starting search...")
+
+                def _make_batch_cb(bound_src: dict[str, Any]):
                     return lambda batch, label: _commit_and_broadcast(bound_src, batch, label)
+
+                def _make_prog_cb(bound_src: dict[str, Any]):
+                    return lambda detail, done, total: _on_source_progress(bound_src, detail, done, total)
 
                 future = pool.submit(
                     collect_from_source,
                     src,
                     role_keywords,
                     12.0,
-                    _make_cb(src),
+                    _make_batch_cb(src),
                     self._cancel_event,
+                    _make_prog_cb(src),
                 )
                 future_map[future] = src
                 time.sleep(0.05)
@@ -341,7 +471,6 @@ class RefreshScheduler:
                 except Exception as exc:
                     res = {"status": "error", "http_status": 0, "items": [], "error": str(exc), "streamed": False}
 
-                # Fallback ingest if a collector returned unstreamed items
                 all_items = res.get("items") or []
                 already_emitted = source_streamed_counts.get(src["id"], 0)
                 if res["status"] in ("ok", "zero") and not res.get("streamed") and len(all_items) > already_emitted:
@@ -397,6 +526,24 @@ class RefreshScheduler:
 
                 with self._lock:
                     self._last_batch_version += 1
+                    sp_list = self._current_progress.get("source_progress") or []
+                    for entry in sp_list:
+                        if entry["id"] == src["id"]:
+                            entry["status"] = res["status"]
+                            entry["step_done"] = entry["step_total"]
+                            entry["finished_at"] = now
+                            if res["status"] in ("ok", "zero"):
+                                entry["current_detail"] = f"Finished ({len(all_items)} matching items)"
+                                entry["error"] = res.get("parser_warning")
+                            else:
+                                entry["error"] = res.get("error") or res.get("parser_warning") or res["status"]
+                                entry["current_detail"] = entry["error"]
+                            break
+                    self._append_log_locked(
+                        src["name"],
+                        f"Finished ({len(all_items)} items)" if res["status"] in ("ok", "zero") else f"Failed: {res.get('error') or res['status']}",
+                        "done" if res["status"] in ("ok", "zero") else "error",
+                    )
                     self._current_progress.update({
                         "current_source": src["name"],
                         "completed_sources": counters["completed"],
@@ -405,8 +552,7 @@ class RefreshScheduler:
                         "errors": counters["errors"],
                         "batch_version": self._last_batch_version,
                     })
-                    snap_done = dict(self._current_progress)
-                    snap_done["recent_discoveries"] = list(self._current_progress.get("recent_discoveries") or [])
+                    snap_done = self._snapshot_locked()
                 self._broadcast("status", {"scheduler": snap_done})
 
         cancelled = 1 if self._cancel_event.is_set() else 0
@@ -430,14 +576,24 @@ class RefreshScheduler:
 
         with self._lock:
             self._last_batch_version += 1
+            if cancelled:
+                for entry in (self._current_progress.get("source_progress") or []):
+                    if entry["status"] in ("queued", "searching"):
+                        entry["status"] = "cancelled"
+                        entry["current_detail"] = "Cancelled"
+            self._append_log_locked(
+                "Scheduler",
+                f"Search {final_status}: +{total_added} new, ~{total_changed} updated, {total_errors} errors",
+                "done" if final_status == "completed" else "warn",
+            )
             self._current_progress.update({
                 "active": False,
+                "finished_at": finished_at,
                 "current_source": None,
                 "stale": final_status == "failed",
                 "batch_version": self._last_batch_version,
             })
-            snap_final = dict(self._current_progress)
-            snap_final["recent_discoveries"] = list(self._current_progress.get("recent_discoveries") or [])
+            snap_final = self._snapshot_locked()
             self._running_run_id = None
         self._broadcast("completed", {"status": final_status, "scheduler": snap_final})
 
