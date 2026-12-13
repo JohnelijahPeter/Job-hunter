@@ -195,6 +195,8 @@ export default function App() {
       if (boot.scheduler) {
         setScheduler(boot.scheduler);
         lastBatchRef.current = boot.scheduler.batch_version || 1;
+        lastRunIdRef.current = boot.scheduler.run_id || null;
+        schedulerActiveRef.current = Boolean(boot.scheduler.active);
       }
       const enabledIds = loadedRoles.filter((r) => r.state === 'enabled').map((r) => r.id);
       setFilters((prev) => ({ ...prev, role_ids: enabledIds }));
@@ -214,7 +216,11 @@ export default function App() {
           role_ids: enabledIds,
         })
           .then((res) => {
-            if (res.scheduler) setScheduler(res.scheduler);
+            if (res.scheduler) {
+              lastRunIdRef.current = res.scheduler.run_id || lastRunIdRef.current;
+              schedulerActiveRef.current = Boolean(res.scheduler.active);
+              setScheduler(res.scheduler);
+            }
           })
           .catch(() => {
             // Ignore background auto-start errors
@@ -301,10 +307,19 @@ export default function App() {
     return () => clearInterval(id);
   }, []);
 
-  // Real-time SSE stream so newly found jobs reflect immediately across the dashboard
+  // Real-time SSE stream + resilient polling fallback so live progress & results never freeze
+  const lastRunIdRef = useRef<string | null>(null);
+  const schedulerActiveRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    schedulerActiveRef.current = scheduler.active;
+  }, [scheduler.active]);
+
   useEffect(() => {
     if (!bootstrapped) return;
     let syncTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastLiveMsgAt = Date.now();
+
     const scheduleImmediateSync = () => {
       if (syncTimer) return;
       syncTimer = setTimeout(() => {
@@ -316,25 +331,37 @@ export default function App() {
       }, 100);
     };
 
+    const applySchedulerUpdate = (st: SchedulerStatus, newIds?: string[]) => {
+      const prevRunId = lastRunIdRef.current;
+      const runChanged = Boolean(st.run_id && st.run_id !== prevRunId);
+      const versionReset = st.batch_version < lastBatchRef.current;
+      const justFinished = schedulerActiveRef.current && !st.active;
+      if (st.run_id) lastRunIdRef.current = st.run_id;
+
+      setScheduler(st);
+
+      if (versionReset || runChanged || st.batch_version > lastBatchRef.current || justFinished) {
+        lastBatchRef.current = st.batch_version;
+        if (Array.isArray(newIds) && newIds.length > 0) {
+          const now = Date.now();
+          setNewlyArrivedIds((prev) => {
+            const next = { ...prev };
+            for (const id of newIds) next[id] = now;
+            return next;
+          });
+        }
+        scheduleImmediateSync();
+      }
+    };
+
     const handleLivePayload = (rawData: string) => {
       try {
+        lastLiveMsgAt = Date.now();
         const payload = JSON.parse(rawData);
         const st: SchedulerStatus | undefined = payload.scheduler;
         if (st) {
-          setScheduler(st);
-          if (st.batch_version > lastBatchRef.current) {
-            lastBatchRef.current = st.batch_version;
-            const ids: string[] = Array.isArray(payload.new_vacancy_ids) ? payload.new_vacancy_ids : [];
-            if (ids.length > 0) {
-              const now = Date.now();
-              setNewlyArrivedIds((prev) => {
-                const next = { ...prev };
-                for (const id of ids) next[id] = now;
-                return next;
-              });
-            }
-            scheduleImmediateSync();
-          }
+          const ids: string[] = Array.isArray(payload.new_vacancy_ids) ? payload.new_vacancy_ids : [];
+          applySchedulerUpdate(st, ids);
         }
       } catch {
         // Ignore malformed SSE payload
@@ -349,20 +376,20 @@ export default function App() {
       es.addEventListener('completed', (ev) => handleLivePayload((ev as MessageEvent).data));
     }
 
-    // Fallback check only if EventSource isn't active/open
+    // Always poll /api/refresh/status if SSE is closed OR no SSE message arrived recently while active
     const fallbackId = setInterval(async () => {
-      if (es && es.readyState === EventSource.OPEN) return;
+      const sseOpen = Boolean(es && es.readyState === EventSource.OPEN);
+      const sseSilentMs = Date.now() - lastLiveMsgAt;
+      if (sseOpen && !schedulerActiveRef.current && sseSilentMs < 15000) return;
+      if (sseOpen && schedulerActiveRef.current && sseSilentMs < 2500) return;
       try {
         const st = await apiGet<SchedulerStatus>('/api/refresh/status');
-        setScheduler(st);
-        if (st.batch_version > lastBatchRef.current) {
-          lastBatchRef.current = st.batch_version;
-          scheduleImmediateSync();
-        }
+        lastLiveMsgAt = Date.now();
+        applySchedulerUpdate(st);
       } catch {
         // Offline / server busy
       }
-    }, 5000);
+    }, 2500);
 
     return () => {
       if (syncTimer) clearTimeout(syncTimer);
